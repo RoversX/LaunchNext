@@ -639,7 +639,7 @@ enum LaunchNextCLI {
 
         var tokens = [commandName]
         for argument in commandArguments {
-            if argument.contains(" ") {
+            if argument.isEmpty || argument.contains(" ") {
                 tokens.append("\"\(argument)\"")
             } else {
                 tokens.append(argument)
@@ -1011,6 +1011,9 @@ enum LaunchNextCLI {
     private static func tokenizeCommandLine(_ input: String) -> CommandLineTokenizeResult {
         var tokens: [String] = []
         var current = ""
+        // A quoted empty string ("" or '') is a real, empty argument. Track that a
+        // token has started so it is not dropped together with the whitespace.
+        var hasToken = false
         var inSingleQuote = false
         var inDoubleQuote = false
         var escaping = false
@@ -1019,10 +1022,12 @@ enum LaunchNextCLI {
             if escaping {
                 current.append(char)
                 escaping = false
+                hasToken = true
                 continue
             }
 
             if char == "\\" {
+                hasToken = true
                 if inSingleQuote {
                     current.append(char)
                 } else {
@@ -1033,32 +1038,37 @@ enum LaunchNextCLI {
 
             if char == "\"" && !inSingleQuote {
                 inDoubleQuote.toggle()
+                hasToken = true
                 continue
             }
 
             if char == "'" && !inDoubleQuote {
                 inSingleQuote.toggle()
+                hasToken = true
                 continue
             }
 
             if char.isWhitespace && !inSingleQuote && !inDoubleQuote {
-                if !current.isEmpty {
+                if hasToken {
                     tokens.append(current)
                     current = ""
+                    hasToken = false
                 }
                 continue
             }
 
             current.append(char)
+            hasToken = true
         }
 
         if escaping {
             current.append("\\")
+            hasToken = true
         }
         if inSingleQuote || inDoubleQuote {
             return .failure("Invalid command: missing closing quote.")
         }
-        if !current.isEmpty {
+        if hasToken {
             tokens.append(current)
         }
         return .success(tokens)
