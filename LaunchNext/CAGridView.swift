@@ -105,6 +105,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var isDragging = false
     var dragStartOffset: CGFloat = 0
     var accumulatedDelta: CGFloat = 0
+    var preciseSnapWorkItem: DispatchWorkItem?
 
     // 性能监控
     var lastFrameTime: CFAbsoluteTime = 0
@@ -261,6 +262,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     deinit {
         // print("💀 [CAGrid #\(instanceId)] deinit - instance being destroyed!")
         displayLink?.invalidate()
+        preciseSnapWorkItem?.cancel()
         removeScrollEventMonitor()
         NotificationCenter.default.removeObserver(self)
     }

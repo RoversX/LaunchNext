@@ -148,67 +148,103 @@ extension CAGridView {
             return
         }
 
+        // High-resolution mouse wheels send precise deltas without a gesture phase.
+        if event.phase.isEmpty && event.momentumPhase.isEmpty {
+            guard scaledDelta != 0 else { return }
+            if !isDragging {
+                beginPreciseDrag()
+            }
+            updatePreciseDrag(by: scaledDelta)
+            schedulePreciseDragSnap(velocity: scaledDelta)
+            return
+        }
+
         // 触控板滑动
         switch event.phase {
         case .began:
-            isDragging = true
-            isScrollAnimating = false
-            dragStartOffset = scrollOffset
-            accumulatedDelta = 0
-            scrollVelocity = 0
+            beginPreciseDrag()
 
         case .changed:
-            accumulatedDelta += scaledDelta
-
-            // 计算新的偏移量
-            var newOffset = dragStartOffset + accumulatedDelta
-
-            // 橡皮筋效果：在边界处添加阻力
-            let pageStride = bounds.width + pageSpacing
-            let minOffset = -CGFloat(pageCount - 1) * pageStride
-            let maxOffset: CGFloat = 0
-
-            if newOffset > maxOffset {
-                // 超出左边界
-                let overscroll = newOffset - maxOffset
-                newOffset = maxOffset + rubberBand(overscroll, limit: bounds.width * 0.2)
-            } else if newOffset < minOffset {
-                // 超出右边界
-                let overscroll = newOffset - minOffset
-                newOffset = minOffset + rubberBand(overscroll, limit: bounds.width * 0.2)
-            }
-
-            scrollOffset = newOffset
-
-            // 性能优化：使用 CATransaction 批量更新
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            CATransaction.setAnimationDuration(0)
-            pageContainerLayer.transform = CATransform3DMakeTranslation(scrollOffset, 0, 0)
-            syncFolderGlass(geometryChanged: false)
-            CATransaction.commit()
+            updatePreciseDrag(by: scaledDelta)
 
         case .ended, .cancelled:
-            isDragging = false
-
             // 根据滑动距离和速度确定目标页面
             let velocity = (abs(deltaX) > abs(deltaY) ? deltaX : verticalDelta) * sensitivityScale
-            let threshold = (bounds.width + pageSpacing) * 0.15  // 15% 即可触发翻页
-            let velocityThreshold: CGFloat = 30
-            var targetPage = currentPage
-
-            // 根据累计滑动方向决定翻页
-            if accumulatedDelta < -threshold || velocity < -velocityThreshold {
-                targetPage = currentPage + 1
-            } else if accumulatedDelta > threshold || velocity > velocityThreshold {
-                targetPage = currentPage - 1
-            }
-
-            navigateToPage(targetPage)
+            endPreciseDrag(velocity: velocity)
 
         default:
             break
         }
+    }
+
+    private func beginPreciseDrag() {
+        preciseSnapWorkItem?.cancel()
+        isDragging = true
+        isScrollAnimating = false
+        dragStartOffset = scrollOffset
+        accumulatedDelta = 0
+        scrollVelocity = 0
+    }
+
+    private func updatePreciseDrag(by scaledDelta: CGFloat) {
+        accumulatedDelta += scaledDelta
+
+        // 计算新的偏移量
+        var newOffset = dragStartOffset + accumulatedDelta
+
+        // 橡皮筋效果：在边界处添加阻力
+        let pageStride = bounds.width + pageSpacing
+        let minOffset = -CGFloat(pageCount - 1) * pageStride
+        let maxOffset: CGFloat = 0
+
+        if newOffset > maxOffset {
+            // 超出左边界
+            let overscroll = newOffset - maxOffset
+            newOffset = maxOffset + rubberBand(overscroll, limit: bounds.width * 0.2)
+        } else if newOffset < minOffset {
+            // 超出右边界
+            let overscroll = newOffset - minOffset
+            newOffset = minOffset + rubberBand(overscroll, limit: bounds.width * 0.2)
+        }
+
+        scrollOffset = newOffset
+
+        // 性能优化：使用 CATransaction 批量更新
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setAnimationDuration(0)
+        pageContainerLayer.transform = CATransform3DMakeTranslation(scrollOffset, 0, 0)
+        syncFolderGlass(geometryChanged: false)
+        CATransaction.commit()
+    }
+
+    private func endPreciseDrag(velocity: CGFloat) {
+        preciseSnapWorkItem?.cancel()
+        preciseSnapWorkItem = nil
+        isDragging = false
+
+        let threshold = (bounds.width + pageSpacing) * 0.15  // 15% 即可触发翻页
+        let velocityThreshold: CGFloat = 30
+        var targetPage = currentPage
+
+        // 根据累计滑动方向决定翻页
+        if accumulatedDelta < -threshold || velocity < -velocityThreshold {
+            targetPage = currentPage + 1
+        } else if accumulatedDelta > threshold || velocity > velocityThreshold {
+            targetPage = currentPage - 1
+        }
+
+        navigateToPage(targetPage)
+    }
+
+    // A wheel never reports .ended, so settle on a page once its events stop.
+    private func schedulePreciseDragSnap(velocity: CGFloat) {
+        preciseSnapWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.endPreciseDrag(velocity: velocity)
+        }
+        preciseSnapWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
     private func handleWheelPaging(with scaledDelta: CGFloat) {
@@ -1308,6 +1344,8 @@ extension CAGridView {
     }
 
     func resetScrollInteractionState() {
+        preciseSnapWorkItem?.cancel()
+        preciseSnapWorkItem = nil
         isDragging = false
         accumulatedDelta = 0
         wheelAccumulatedDelta = 0
