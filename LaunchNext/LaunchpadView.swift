@@ -385,12 +385,8 @@ struct LaunchpadView: View {
              if focused { isKeyboardNavigationActive = false }
          }
           .onChange(of: appStore.currentPage) { _, page in
-             // While searching, Return opens the selected result even when no
-             // selection is shown. Keep that hidden selection on the visible page,
-             // however the page changed: shortcut, swipe, wheel or page dot.
-             guard !isKeyboardNavigationActive,
-                   !appStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-             setSelectionToPageStart(page)
+             guard !appStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+             alignSearchSelection(to: page)
          }
          .onReceive(ControllerInputManager.shared.commands) { command in
              appStore.layoutRevealRequest = nil
@@ -1533,6 +1529,10 @@ struct LaunchpadView: View {
 
     private func navigateToPage(_ targetPage: Int, animated: Bool = true) {
         guard targetPage >= 0 && targetPage < pages.count else { return }
+        // Selecting the current dot can leave the model unchanged while the wheel is moving.
+        if appStore.useCAGridRenderer {
+            folderPresentation.grid?.interruptWheelScroll(at: targetPage, animated: animated && appStore.enableAnimations)
+        }
         if animated, targetPage != appStore.currentPage {
             pageMotionEndsAt = max(pageMotionEndsAt, Date().addingTimeInterval(LNAnimations.springFastResponse))
         }
@@ -2527,9 +2527,12 @@ extension LaunchpadView {
 
             let trimmedQuery = appStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedQuery.isEmpty {
-                if selectedIndex == nil || !(selectedIndex.map { filteredItems.indices.contains($0) } ?? false) {
-                    selectedIndex = filteredItems.indices.first
+                if appStore.useCAGridRenderer, let grid = folderPresentation.grid,
+                   let page = grid.takePendingWheelPage() {
+                    grid.navigateToPage(page, animated: false)
+                    appStore.currentPage = page
                 }
+                alignSearchSelection(to: appStore.currentPage)
                 if let idx = selectedIndex, filteredItems.indices.contains(idx) {
                     isKeyboardNavigationActive = true
                     let sel = filteredItems[idx]
@@ -2704,6 +2707,17 @@ extension LaunchpadView {
         let page = newIndex / config.itemsPerPage
         if page != appStore.currentPage {
             navigateToPage(page, animated: true)
+        }
+    }
+
+    private func alignSearchSelection(to page: Int) {
+        if let index = selectedIndex, filteredItems.indices.contains(index), index / config.itemsPerPage == page {
+            return
+        }
+        if isKeyboardNavigationActive, let index = desiredIndexForPageKeepingPosition(targetPage: page) {
+            selectedIndex = index
+        } else {
+            setSelectionToPageStart(page)
         }
     }
 

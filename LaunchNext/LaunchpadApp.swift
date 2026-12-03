@@ -8,6 +8,7 @@ import Carbon.HIToolbox
 
 extension Notification.Name {
     static let launchpadWindowShown = Notification.Name("LaunchpadWindowShown")
+    static let launchpadWindowWillHide = Notification.Name("LaunchpadWindowWillHide")
     static let launchpadWindowHidden = Notification.Name("LaunchpadWindowHidden")
 }
 
@@ -1706,6 +1707,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     private func performHideWindow() {
         pendingHide = false
         guard let window = window else { return }
+        NotificationCenter.default.post(name: .launchpadWindowWillHide, object: window)
 
         let shouldPlaySound = windowIsVisible && !isTerminating
 

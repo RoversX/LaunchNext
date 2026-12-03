@@ -41,7 +41,12 @@ final class ProbeGrid: NSView {
     var contentInsets = NSEdgeInsetsZero
     var externalAppDragSessionActive = false, isPageDragging = false, isDraggingItem = false
     var isBatchSelectionMode = false, isLayoutLocked = false, allowsItemDragging = true
-    var pressedIndex: Int?, currentPage = 0
+    var pressedIndex: Int?, currentPage = 0, pageDragStartPage = 0
+    var pendingWheelPage: Int?
+    func takePendingWheelPage() -> Int? {
+        defer { pendingWheelPage = nil }
+        return pendingWheelPage
+    }
     var pageDragStartX: CGFloat = 0, pageDragStartOffset: CGFloat = 0
     var dragStartPoint = CGPoint.zero, dragCurrentPoint = CGPoint.zero
     var longPressTimer: Timer?, longPressDuration = 0.5
@@ -119,6 +124,16 @@ for (startPage, endX, expectedPage) in [(0, CGFloat(20), 1), (1, CGFloat(320), 0
                  "empty-slot drag must page without closing or dragging an item")
     print("PASS page drag from empty slot on page " + String(startPage))
 }
+
+view.navigateToPage(0, animated: false)
+view.pendingWheelPage = 1
+view.scrollOffset = -view.bounds.width
+view.mouseDown(with: event(.leftMouseDown, 170))
+precondition(view.pendingWheelPage == nil && view.pageDragStartOffset == -view.bounds.width)
+view.mouseDragged(with: event(.leftMouseDragged, 320))
+view.mouseUp(with: event(.leftMouseUp, 320))
+precondition(view.currentPage == 0 && closed == 0, "drag must start from the visible wheel page")
+print("PASS pointer drag takes over pending wheel page")
 '''.replace('// INSERT_CLICK_CALLBACK', callback)
 
 with tempfile.TemporaryDirectory(prefix='launchnext-empty-input-') as folder:

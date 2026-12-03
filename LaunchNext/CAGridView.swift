@@ -105,6 +105,8 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var isDragging = false
     var dragStartOffset: CGFloat = 0
     var accumulatedDelta: CGFloat = 0
+    var preciseSnapWorkItem: DispatchWorkItem?
+    var isSettlingWheelPage = false
 
     // 性能监控
     var lastFrameTime: CFAbsoluteTime = 0
@@ -195,11 +197,13 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
 
     // 鼠标拖拽翻页
     var isPageDragging = false
+    var pageDragStartPage = 0
     var pageDragStartX: CGFloat = 0
     var pageDragStartOffset: CGFloat = 0
 
     // 事件监听器
     var scrollEventMonitor: Any?
+    private(set) var isWindowDismissing = false
     var wasWindowVisible = false  // 跟踪窗口可见状态
     
     // 鼠标滚轮分页状态（仅用于非精准滚动设备）
@@ -219,7 +223,11 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var hoveredIndex: Int?
     var selectedIndex: Int?
     var hoverTrackingArea: NSTrackingArea?
-    var isScrollEnabled: Bool = true
+    var isScrollEnabled = true {
+        didSet {
+            if !isScrollEnabled { interruptWheelScroll(at: currentPage, animated: false) }
+        }
+    }
     var dockDragEnabled: Bool = true
     let externalAppDragOutset: CGFloat = 18
     var dockDragSide: AppStore.DockDragSide = .bottom
@@ -261,6 +269,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     deinit {
         // print("💀 [CAGrid #\(instanceId)] deinit - instance being destroyed!")
         displayLink?.invalidate()
+        preciseSnapWorkItem?.cancel()
         removeScrollEventMonitor()
         NotificationCenter.default.removeObserver(self)
     }
@@ -289,6 +298,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
 
         // 在初始化时就注册 launchpad 窗口通知（确保始终能接收）
         NotificationCenter.default.addObserver(self, selector: #selector(launchpadWindowDidShow(_:)), name: .launchpadWindowShown, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(launchpadWindowWillHide(_:)), name: .launchpadWindowWillHide, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(launchpadWindowDidHide(_:)), name: .launchpadWindowHidden, object: nil)
         // 监听应用激活事件（作为备用方案）
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive(_:)), name: NSApplication.didBecomeActiveNotification, object: nil)
@@ -326,6 +336,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
             NotificationCenter.default.addObserver(self, selector: #selector(windowOcclusionChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: window)
             // launchpad 窗口通知在 setup() 中注册，这里不需要重复注册
         } else {
+            interruptWheelScroll(at: currentPage, animated: false)
             finishFolderDissolve()
             finishDragLanding()
             removeFolderCreationHighlight()
@@ -356,6 +367,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     }
 
     @objc func launchpadWindowDidShow(_ notification: Notification) {
+        isWindowDismissing = false
         // 只有有窗口的实例才响应
         guard let window = window else {
             // print("⚠️ [CAGrid #\(instanceId)] Launchpad window shown - but no window, ignoring")
@@ -386,6 +398,12 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         }
     }
 
+    @objc func launchpadWindowWillHide(_ notification: Notification) {
+        guard let closingWindow = notification.object as? NSWindow, window === closingWindow else { return }
+        isWindowDismissing = true
+        interruptWheelScroll(at: currentPage, animated: false)
+    }
+
     @objc func launchpadWindowDidHide(_ notification: Notification) {
         // 只有有窗口的实例才响应
         guard window != nil else {
@@ -396,6 +414,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         // 不再移除监听器 - 让它保持活跃，这样窗口重新显示时就能立即使用
         // removeScrollEventMonitor()
         wasWindowVisible = false
+        interruptWheelScroll(at: currentPage, animated: false)
         finishFolderDissolve()
         finishDragLanding()
         removeFolderCreationHighlight()
@@ -675,7 +694,16 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         currentPage = max(0, page)
     }
 
+    func interruptWheelScroll(at page: Int, animated: Bool) {
+        guard preciseSnapWorkItem != nil else { return }
+        cancelPendingWheelSnap()
+        if page == currentPage {
+            navigateToPage(page, animated: animated)
+        }
+    }
+
     func navigateToPage(_ page: Int, animated: Bool = true, revealDuration: TimeInterval? = nil) {
+        cancelPendingWheelSnap()
         layoutRevealPageMotion = nil
         edgeBounceMotion = nil
         let newPage = max(0, min(pageCount - 1, page))

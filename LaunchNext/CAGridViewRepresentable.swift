@@ -102,9 +102,14 @@ struct CAGridViewRepresentable: NSViewRepresentable {
             // 双击也处理（兼容）
         }
 
-        view.onPageChanged = { page in
+        view.onPageChanged = { [weak view] page in
+            // The wheel idle timer runs outside SwiftUI updates. Return can arrive on the next event.
+            if view?.isSettlingWheelPage == true {
+                appStore.currentPage = page
+                return
+            }
             DispatchQueue.main.async {
-                if appStore.currentPage != page {
+                if view?.currentPage == page, appStore.currentPage != page {
                     appStore.currentPage = page
                 }
             }
