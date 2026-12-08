@@ -207,6 +207,8 @@ def run_tests(directory: Path, app_store: Path, lifecycle_root: Path = REPOSITOR
     )
     declarations = DECLARATIONS + [marker for marker in VERSIONED_DECLARATIONS if marker in source]
     methods = "\n\n".join(declaration(source, marker) for marker in declarations)
+    performance_mode = declaration(source, "    @Published var performanceMode:").replace("@Published ", "", 1)
+    methods += "\n" + performance_mode
     metadata_method = declaration(source, "    private func appInfo(from")
     methods += "\n" + metadata_method.replace("func appInfo(", "func productionAppInfo(", 1)
     # The harness wraps validation so a fixture can change the filesystem at a

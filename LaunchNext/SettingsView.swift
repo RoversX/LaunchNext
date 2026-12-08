@@ -66,7 +66,6 @@ struct SettingsView: View {
     @State private var backupRootPath: String = UserDefaults.standard.string(forKey: "backupRootDirectory") ?? ""
     @State private var backupRefreshToken = UUID()
     @State private var selectedBackupIDs: Set<String> = []
-    @State private var showPerformanceRestartPrompt = false
     @State private var capturingShortcutTarget: ShortcutTarget? = nil
     @State private var shortcutCaptureMonitor: Any?
     @State private var pendingShortcut: AppStore.HotKeyConfiguration?
@@ -1332,6 +1331,18 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                 appStore.sendTestUpdateNotification()
             }
 
+            updateControlButton(
+                title: appStore.localized(.developmentTestEngineMigration),
+                systemImage: "bell.badge"
+            ) {
+                AppDelegate.shared?.prepareEngineMigrationTest()
+            }
+            .disabled(!appStore.needsEngineMigration)
+            Text(appStore.localized(.developmentTestEngineMigrationHint))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             VStack(alignment: .leading, spacing: 8) {
                 Text("Screenshot background")
                     .font(.headline)
@@ -1477,14 +1488,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .quaternarySystemFill),
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .onChange(of: appStore.performanceMode) { _, _ in
-            showPerformanceRestartPrompt = true
-        }
-        .alert(appStore.localized(.performanceModeRestartTitle), isPresented: $showPerformanceRestartPrompt) {
-            Button(appStore.localized(.okButton), role: .cancel) {}
-        } message: {
-            Text(appStore.localized(.performanceModeRestartMessage))
         }
     }
 
@@ -2818,8 +2821,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             nextTitle: appStore.localized(.performanceModeLean),
             legacyTitle: appStore.localized(.performanceModeFull),
             nextDescription: appStore.localized(.performanceModeDescriptionLean),
-            legacyDescription: appStore.localized(.performanceModeDescriptionFull),
-            restartHint: appStore.localized(.performanceModeRestartHint)
+            legacyDescription: appStore.localized(.performanceModeDescriptionFull)
         )
     }
 

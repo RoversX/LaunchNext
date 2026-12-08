@@ -48,6 +48,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     private var isAnimatingWindow = false
     private var pendingShow = false
     private var pendingHide = false
+    private var engineMigrationReminder: EngineMigrationReminder?
     private var isHeadlessCLIRuntime = false
     private var isHeadlessTUIRuntime = false
     private var isPerformingExternalSystemDrag = false
@@ -70,11 +71,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         super.init()
     }
     
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if LaunchNextCLIArguments.parse().mode == .gui {
+            appStore.configureNotifications()
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if runHeadlessModeIfRequested() { return }
         guard !isTerminating else { return }
 
         Self.shared = self
+        engineMigrationReminder = EngineMigrationReminder(needsMigration: appStore.needsEngineMigration)
         // let copilotProvider = CopilotProvider(authStore: authStore)
         // LLMProviderRegistry.shared.register(provider: copilotProvider)
 
@@ -1526,6 +1534,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         startPendingWindowTransition()
     }
     
+    func prepareEngineMigrationTest() {
+        guard appStore.needsEngineMigration, let engineMigrationReminder else { return }
+        engineMigrationReminder.requestTestOnDismissal()
+        appStore.isSetting = false
+    }
+
     func hideWindow() {
         pendingHide = true
         pendingShow = false
@@ -1709,7 +1723,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         guard let window = window else { return }
         NotificationCenter.default.post(name: .launchpadWindowWillHide, object: window)
 
-        let shouldPlaySound = windowIsVisible && !isTerminating
+        let wasVisible = windowIsVisible
+        let shouldPlaySound = wasVisible && !isTerminating
 
         let finalize: () -> Void = {
             self.windowIsVisible = false
@@ -1727,6 +1742,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
             self.appStore.openFolder = nil
             self.appStore.saveAllOrder()
             NotificationCenter.default.post(name: .launchpadWindowHidden, object: nil)
+            if wasVisible, let reminder = self.engineMigrationReminder {
+                Task { @MainActor in
+                    await reminder.afterDismissal(canPresent: {
+                        !self.windowIsVisible && !self.pendingShow && !self.isTerminating && self.appStore.needsEngineMigration
+                    }, deliver: self.appStore.sendEngineMigrationReminder)
+                }
+            }
         }
 
         if (!windowIsVisible && window.alphaValue <= 0.01) || isTerminating {

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftData
+import os
 
 // This file is a template consumed by test-application-reconciliation.py.
 // The discovery runtime and AppStore's scanner, layout, placeholder, and
@@ -19,7 +20,10 @@ extension AppInfo {
 
 enum PerformanceMode {
     case full, lean
-    static let current = Self.lean
+    // In-memory equivalent of the engine preference, shared with the scan queue.
+    private static let mode = OSAllocatedUnfairLock(initialState: Self.lean)
+    static var current: Self { mode.withLock { $0 } }
+    static func persist(_ value: Self) { mode.withLock { $0 = value } }
 }
 
 struct FolderInfo {
@@ -59,7 +63,13 @@ final class FolderIconBitmapCache {
 final class CacheAdapter {
     var isCacheValid = false
     func clearAllCaches() {}
-    func generateCache(from: [AppInfo], items: [LaunchpadItem], itemsPerPage: Int, columns: Int, rows: Int) {}
+    var generatedIcons: [NSImage] = []
+    func generateCache(from apps: [AppInfo], items: [LaunchpadItem], itemsPerPage: Int, columns: Int, rows: Int) {
+        generatedIcons = apps.map(\.icon) + items.flatMap { item -> [NSImage] in
+            if case .folder(let folder) = item { return folder.apps.map(\.icon) }
+            return []
+        }
+    }
     func preloadIcons(for: [String]) {}
     func smartPreloadIcons(for: [LaunchpadItem], currentPage: Int, itemsPerPage: Int) {}
 }
@@ -67,6 +77,7 @@ final class CacheAdapter {
 final class ProbeStore {
     var systemApplicationSearchPaths: [String] = []
     var customAppSourcePaths: [String] = []
+    var useCAGridRenderer = true
     var apps: [AppInfo] = [] {
         didSet { inventoryObserver?(apps) }
     }
@@ -348,6 +359,59 @@ final class Fixture {
         discoveryDefaults.removePersistentDomain(forName: defaultsSuiteName)
         try? fileManager.removeItem(at: directory)
     }
+}
+
+func testEngineChangeRefreshesInventory(_ root: URL) throws {
+    PerformanceMode.persist(.full)
+    defer { PerformanceMode.persist(.lean) }
+    let fixture = try Fixture(root: root, name: "engine-switch")
+    let store = try fixture.seedLayout()
+    store.itemsPerPage = 2
+    store.currentPage = 1
+    store.items.insert(.empty("keep-this-slot"), at: 1)
+    store.openFolder = store.folders.first
+    store.saveAllOrder()
+    let originalLayout = try savedLayout(store)
+
+    func checkIcons(_ mode: PerformanceMode) throws {
+        let apps = store.apps + store.folders.flatMap(\.apps) + (store.openFolder?.apps ?? [])
+        let layoutIcons = store.items.flatMap { item -> [NSImage] in
+            switch item {
+            case .app(let app): return [app.icon]
+            case .folder(let folder): return folder.apps.map(\.icon)
+            default: return []
+            }
+        }
+        try expect(!store.cacheManager.generatedIcons.isEmpty && store.openFolder != nil, "missing cache or open folder")
+        let icons = apps.map(\.icon) + layoutIcons + store.cacheManager.generatedIcons
+        try expect(icons.allSatisfy { ($0 === AppInfo.transparentPlaceholderIcon) == (mode == .lean) },
+                   "inventory, folder, layout or cache retained the previous engine's icons")
+        let layout = try savedLayout(store)
+        try expect(store.currentPage == 1 && layout == originalLayout, "engine change moved slots or folder pins")
+    }
+
+    try checkIcons(.full)
+    // A previously valid cache must still be rebuilt from the new metadata.
+    store.cacheManager.isCacheValid = true
+    store.performanceMode = .lean
+    try finishScan(store)
+    try checkIcons(.lean)
+    store.performanceMode = .full
+    try finishScan(store)
+    try checkIcons(.full)
+
+    // Both switches occur before the main queue can publish the first scan.
+    store.performanceMode = .lean
+    let firstScan = store.reconciliationStartCount
+    var supersededScanPublished = false
+    store.inventoryObserver = { [unowned store] _ in
+        if store.reconciliationStartCount == firstScan { supersededScanPublished = true }
+    }
+    store.performanceMode = .full
+    try finishScan(store)
+    try expect(!supersededScanPublished && store.reconciliationStartCount == firstScan + 1,
+               "superseded engine scan published its inventory or failed to rerun")
+    try checkIcons(.full)
 }
 
 func testColdUnreadableSource(_ root: URL) throws {
@@ -2223,6 +2287,7 @@ func testRenamedHiddenAppSearchesByNewName(_ root: URL) throws {
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 let tests: [(String, (URL) throws -> Void)] = [
+    ("engine switches refresh loaded and cached icons without moving slots", testEngineChangeRefreshesInventory),
     ("rename before metadata read survives scan", { try testTitleChangeDuringScan($0, initial: "Old", replacement: "New", afterMetadata: false) }),
     ("rename after metadata read survives scan", { try testTitleChangeDuringScan($0, initial: "Old", replacement: "New") }),
     ("clearing title during scan restores default name", { try testTitleChangeDuringScan($0, initial: "Old", replacement: "") }),

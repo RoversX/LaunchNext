@@ -11,7 +11,7 @@ final class IconStore {
     }
 
     func icon(for app: AppInfo) -> NSImage {
-        if PerformanceMode.current == .full {
+        if PerformanceMode.current == .full, app.icon !== AppInfo.transparentPlaceholderIcon {
             return app.icon
         }
         return icon(forPath: app.url.path)

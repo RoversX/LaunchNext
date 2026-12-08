@@ -591,8 +591,8 @@ final class AppStore: ObservableObject {
     private static let defaultLaunchpadCloseSound = "Glass"
     private static let defaultNavigationSound = "Tink"
     fileprivate static let updateNotificationCategoryIdentifier = "launchnext.update.category"
-    fileprivate static let updateNotificationDownloadActionIdentifier = "launchnext.update.download"
-    private var hasConfiguredUpdateNotifications = false
+    nonisolated fileprivate static let updateNotificationDownloadActionIdentifier = "launchnext.update.download"
+    private var notificationCategoryLanguage: AppLanguage?
 
     private var lastUpdateCheck: Date? {
         get {
@@ -616,8 +616,10 @@ final class AppStore: ObservableObject {
         return SoundManager.isValidSystemSoundName(raw) ? raw : defaultValue
     }
 
-    private lazy var notificationDelegate = UpdateNotificationDelegate(openHandler: { [weak self] url in
+    private lazy var notificationDelegate = LaunchNextNotificationDelegate(openHandler: { [weak self] url in
         self?.openReleaseURL(url)
+    }, switchEngine: { [weak self] in
+        self?.switchToSupportedEngine()
     })
 
     struct HotKeyConfiguration: Equatable {
@@ -929,7 +931,8 @@ final class AppStore: ObservableObject {
     static let deviceLocalPreferenceKeys: [String] = [
         showQuarantineRemovalActionKey,
         WallpaperDiagnostics.enabledKey,
-        ApplicationDiscoveryIndex.defaultsKey
+        ApplicationDiscoveryIndex.defaultsKey,
+        EngineMigrationReminder.pendingKey
     ]
 
     func preferencesForBackup(persisted: [String: Any]) throws -> [String: Any] {
@@ -1972,8 +1975,14 @@ final class AppStore: ObservableObject {
         didSet {
             guard oldValue != performanceMode else { return }
             PerformanceMode.persist(performanceMode)
+            cacheManager.clearAllCaches()
             if performanceMode == .full, useCAGridRenderer {
                 useCAGridRenderer = false
+            }
+            // Before the initial scan the new mode is already the one it will read.
+            if hasPerformedInitialScan {
+                applicationReconciliationGeneration += 1
+                requestApplicationReconciliation(reason: .engineChange)
             }
         }
     }
@@ -2456,6 +2465,7 @@ final class AppStore: ObservableObject {
         case initial
         case fileSystemEvent
         case externalUninstallerReturn
+        case engineChange
         case staleWindowFallback
         case manual
         case sourceChange
@@ -3832,7 +3842,7 @@ final class AppStore: ObservableObject {
 
             DispatchQueue.main.async {
                 guard generation == self.applicationReconciliationGeneration else {
-                    // Source removal or layout import superseded this scan.
+                    // A source, layout, or engine change superseded this scan.
                     // Never write its old provenance or inventory back. The rerun
                     // keeps this scan's reasons, such as an uninstaller check.
                     self.applicationReconciliationReasons.formUnion(reasons.union([.sourceChange]))
@@ -3878,7 +3888,9 @@ final class AppStore: ObservableObject {
                 } else {
                     didApplyChanges = self.processScannedApplications(newApps, reasons: reconciliationReasons)
                 }
-                if didApplyChanges { self.generateCacheAfterScan() }
+                if didApplyChanges {
+                    self.generateCacheAfterScan(rebuild: reasons.contains(.engineChange))
+                }
                 self.finishApplicationReconciliation(reasons: reasons, succeeded: true,
                                                      retryable: snapshot.shouldRetry)
             }
@@ -3911,7 +3923,6 @@ final class AppStore: ObservableObject {
         let previousInventoryPaths = inventoryPaths(apps: apps, folders: folders)
         
         // 创建新应用列表，但保持现有顺序
-        var updatedApps: [AppInfo] = []
         var newAppsToAdd: [AppInfo] = []
         var freshMap: [String: AppInfo] = [:]
         for app in newApps {
@@ -3919,23 +3930,22 @@ final class AppStore: ObservableObject {
         }
 
         // 第一步：保持现有顺序，同时用最新扫描结果刷新应用信息
-        for app in self.apps {
-            if let refreshed = freshMap[app.url.path] {
-                updatedApps.append(refreshed)
-            } else if isApplicationPathUnavailable(app.url.path) {
-                updatedApps.append(app)
+        let engineChanged = reasons.contains(.engineChange)
+        func refreshedApp(_ app: AppInfo) -> AppInfo? {
+            if let refreshed = freshMap[app.url.path] { return refreshed }
+            guard isApplicationPathUnavailable(app.url.path) else { return nil }
+            // Keep offline entries in place without retaining their eager icons in Next.
+            if engineChanged && PerformanceMode.current == .lean {
+                return AppInfo(name: app.name, icon: AppInfo.transparentPlaceholderIcon, url: app.url)
             }
+            return app
         }
+        var updatedApps = self.apps.compactMap(refreshedApp)
 
         // 同步更新文件夹中的应用对象，确保名称/图标及时刷新
         let reconciledFolders = folders.map { folder -> FolderInfo in
             var updatedFolder = folder
-            updatedFolder.apps = folder.apps.compactMap { app in
-                if let refreshed = freshMap[app.url.path] {
-                    return refreshed
-                }
-                return isApplicationPathUnavailable(app.url.path) ? app : nil
-            }
+            updatedFolder.apps = folder.apps.compactMap(refreshedApp)
             return folderWithValidQuickLaunchPins(updatedFolder)
         }
         
@@ -3954,6 +3964,7 @@ final class AppStore: ObservableObject {
         // an initial scan failed, even when every inventory path is unchanged.
         let requiresMetadataRefresh = lastSuccessfulApplicationReconciliationAt == nil || !reasons.isDisjoint(with: [
             .initial,
+            .engineChange,
             .fileSystemEvent,
             .manual,
             .sourceChange,
@@ -3967,6 +3978,9 @@ final class AppStore: ObservableObject {
         self.apps = updatedApps
         pruneHiddenAppsFromAppList()
         self.folders = sanitizedFolders(reconciledFolders)
+        if engineChanged, let openID = openFolder?.id {
+            openFolder = folders.first { $0.id == openID }
+        }
 
         // A surviving target alone does not prove its discovery link still
         // exists. Do not let old placeholders resurrect unobserved targets.
@@ -3978,7 +3992,10 @@ final class AppStore: ObservableObject {
         self.mergeCurrentOrderWithPersistedData(currentItems: currentItems)
         
         // 第五步：自动页面内补位
-        self.compactItemsWithinPages()
+        // Changing icon policy must preserve deliberately empty slots.
+        if !engineChanged {
+            self.compactItemsWithinPages()
+        }
 
         // 第五步半：根据最新磁盘状态同步缺失占位符
         self.refreshMissingPlaceholders()
@@ -6036,10 +6053,10 @@ final class AppStore: ObservableObject {
     // MARK: - 缓存管理
     
     /// 扫描完成后生成缓存
-    private func generateCacheAfterScan() {
+    private func generateCacheAfterScan(rebuild: Bool = false) {
         
         // 检查缓存是否有效
-        if !cacheManager.isCacheValid {
+        if rebuild || !cacheManager.isCacheValid {
             // 生成新的缓存
             cacheManager.generateCache(from: apps,
                                       items: items,
@@ -7400,11 +7417,11 @@ final class AppStore: ObservableObject {
     }
 
     @MainActor
-    private func ensureUpdateNotificationSetup() {
+    func configureNotifications() {
         let center = UNUserNotificationCenter.current()
         center.delegate = notificationDelegate
 
-        guard !hasConfiguredUpdateNotifications else { return }
+        guard notificationCategoryLanguage != resolvedLanguage else { return }
 
         let downloadAction = UNNotificationAction(
             identifier: Self.updateNotificationDownloadActionIdentifier,
@@ -7417,13 +7434,37 @@ final class AppStore: ObservableObject {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([category])
-        hasConfiguredUpdateNotifications = true
+        let switchAction = UNNotificationAction(identifier: EngineMigrationReminder.switchAction,
+                                                title: localized(.switchEngineAction), options: [.foreground])
+        let engineCategory = UNNotificationCategory(identifier: EngineMigrationReminder.category,
+                                                    actions: [switchAction], intentIdentifiers: [])
+        center.setNotificationCategories([category, engineCategory])
+        notificationCategoryLanguage = resolvedLanguage
+    }
+
+    var needsEngineMigration: Bool { performanceMode == .full || !useCAGridRenderer }
+
+    @MainActor
+    func sendEngineMigrationReminder() async throws {
+        configureNotifications()
+        let content = UNMutableNotificationContent()
+        content.title = localized(performanceMode == .full ? .legacyEngineNoticeTitle : .coreAnimationNoticeTitle)
+        content.body = localized(.engineMigrationNoticeBody)
+        content.categoryIdentifier = EngineMigrationReminder.category
+        let request = UNNotificationRequest(identifier: EngineMigrationReminder.category, content: content, trigger: nil)
+        try await UNUserNotificationCenter.current().add(request)
+    }
+
+    @MainActor
+    private func switchToSupportedEngine() {
+        guard needsEngineMigration else { return }
+        performanceMode = .lean
+        useCAGridRenderer = true
     }
 
     @MainActor
     private func enqueueUpdateNotification(title: String, body: String, releaseURL: URL?) {
-        ensureUpdateNotificationSetup()
+        configureNotifications()
 
         let releaseURLString = releaseURL?.absoluteString
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -7595,30 +7636,32 @@ final class AppStore: ObservableObject {
     }
 }
 
-private final class UpdateNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
-    private let openHandler: (URL) -> Void
+private final class LaunchNextNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    private let openHandler: @MainActor (URL) -> Void
+    private let switchEngine: @MainActor () -> Void
 
-    init(openHandler: @escaping (URL) -> Void) {
+    init(openHandler: @escaping @MainActor (URL) -> Void, switchEngine: @escaping @MainActor () -> Void) {
         self.openHandler = openHandler
+        self.switchEngine = switchEngine
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                willPresent notification: UNNotification,
-                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .list, .sound])
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse,
-                                withCompletionHandler completionHandler: @escaping () -> Void) {
-        defer { completionHandler() }
-
-        guard response.actionIdentifier == AppStore.updateNotificationDownloadActionIdentifier,
-              let urlString = response.notification.request.content.userInfo["releaseURL"] as? String,
-              let url = URL(string: urlString) else {
-            return
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        let content = response.notification.request.content
+        if content.categoryIdentifier == EngineMigrationReminder.category,
+           response.actionIdentifier == EngineMigrationReminder.switchAction {
+            await switchEngine()
+        } else if response.actionIdentifier == AppStore.updateNotificationDownloadActionIdentifier,
+                  let urlString = content.userInfo["releaseURL"] as? String,
+                  let url = URL(string: urlString) {
+            await openHandler(url)
         }
-        openHandler(url)
     }
 }
 

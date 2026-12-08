@@ -11,6 +11,7 @@ final class AppCacheManager: ObservableObject {
     private var appInfoCache: [String: AppInfo] = [:]
     private var gridLayoutCache: [String: Any] = [:]
     private let cacheLock = NSLock()
+    private let rebuildQueue = DispatchQueue(label: "LaunchNext.cache.rebuild", qos: .userInitiated)
     
     // MARK: - 缓存配置
     private let maxIconCacheSize = 200
@@ -37,7 +38,8 @@ final class AppCacheManager: ObservableObject {
                        itemsPerPage: Int,
                        columns: Int,
                        rows: Int) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // A rebuild with the old engine's AppInfo must finish before its replacement.
+        rebuildQueue.async { [weak self] in
             guard let self = self else { return }
             
             // 清空旧缓存
@@ -132,6 +134,10 @@ final class AppCacheManager: ObservableObject {
                     let icon = NSWorkspace.shared.icon(forFile: path)
                     let key = self.cacheKeyGenerator.generateIconKey(for: path)
                     self.cacheLock.lock()
+                    guard !self.isLeanMode else {
+                        self.cacheLock.unlock()
+                        return
+                    }
                     self.iconCache[key] = icon
                     self.iconCacheOrder.append(key)
                     if self.iconCache.count > self.maxIconCacheSize {
@@ -240,11 +246,11 @@ final class AppCacheManager: ObservableObject {
     }
     
     private func cacheAppIcons(_ apps: [AppInfo]) {
-        if isLeanMode {
-            return
-        }
         cacheLock.lock()
-        for app in apps {
+        defer { cacheLock.unlock() }
+        guard !isLeanMode else { return }
+        // An inventory loaded in lean mode can still contain placeholder icons.
+        for app in apps where app.icon !== AppInfo.transparentPlaceholderIcon {
             let key = cacheKeyGenerator.generateIconKey(for: app.url.path)
             if let existingIndex = iconCacheOrder.firstIndex(of: key) {
                 iconCacheOrder.remove(at: existingIndex)
@@ -258,7 +264,6 @@ final class AppCacheManager: ObservableObject {
                 }
             }
         }
-        cacheLock.unlock()
     }
     
     private func cacheGridLayout(_ items: [LaunchpadItem],
@@ -369,6 +374,8 @@ private struct PageInfo {
 
 extension AppCacheManager {
     var cacheStatistics: CacheStatistics {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         return CacheStatistics(
             iconCacheSize: iconCache.count,
             appInfoCacheSize: appInfoCache.count,

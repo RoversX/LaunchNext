@@ -8,7 +8,6 @@ struct PerformanceEngineSelector: View {
     let legacyTitle: String
     let nextDescription: String
     let legacyDescription: String
-    let restartHint: String
 
     static let accent = Color.accentColor
 
@@ -59,9 +58,9 @@ struct PerformanceEngineSelector: View {
         .buttonStyle(EngineChoiceButtonStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityHint(description + " " + restartHint)
+        .accessibilityHint(description)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(restartHint)
+        .help(description)
     }
 }
 
