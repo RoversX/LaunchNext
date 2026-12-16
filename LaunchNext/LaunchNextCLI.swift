@@ -383,12 +383,26 @@ enum LaunchNextCLI {
         return 0
     }
 
-    private enum CLIArgumentParseResult {
+    enum CLIArgumentParseResult {
         case success([String: String])
         case failure(String)
     }
 
-    private static func parseMoveArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
+    // Reserve option tokens so a missing value cannot swallow --dry-run.
+    // Empty strings and names such as "--Work" are still valid values.
+    private static func optionValue(after index: Int, in arguments: [String]) -> String? {
+        guard index + 1 < arguments.count else { return nil }
+        let value = arguments[index + 1]
+        switch value {
+        case "--dry-run", "--json", "--path", "--name", "--index", "--source", "--to",
+             "--folder-id", "--target-folder-id", "--query", "--q", "--limit":
+            return nil
+        default:
+            return value
+        }
+    }
+
+    static func parseMoveArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
         let parse = parseLongOptionArguments(rawArguments)
         guard case .success(let options) = parse else { return parse }
 
@@ -457,7 +471,7 @@ enum LaunchNextCLI {
         return .success(requestArguments)
     }
 
-    private static func parseSearchArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
+    static func parseSearchArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
         guard !rawArguments.isEmpty else {
             return .failure("Missing search query.")
         }
@@ -495,7 +509,7 @@ enum LaunchNextCLI {
         return .success(requestArguments)
     }
 
-    private static func parseCreateFolderArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
+    static func parseCreateFolderArguments(_ rawArguments: [String]) -> CLIArgumentParseResult {
         guard !rawArguments.isEmpty else {
             return .failure("Missing create-folder arguments.")
         }
@@ -515,26 +529,25 @@ enum LaunchNextCLI {
             let key = String(token.dropFirst(2))
             switch key {
             case "path":
-                guard index + 1 < rawArguments.count else {
+                guard let value = optionValue(after: index, in: rawArguments) else {
                     return .failure("Missing value for --path.")
                 }
-                let path = rawArguments[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                let path = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !path.isEmpty else {
                     return .failure("Path value cannot be empty.")
                 }
                 paths.append(path)
                 index += 2
             case "name":
-                guard index + 1 < rawArguments.count else {
+                guard let value = optionValue(after: index, in: rawArguments) else {
                     return .failure("Missing value for --name.")
                 }
-                folderName = rawArguments[index + 1]
+                folderName = value
                 index += 2
             case "index":
-                guard index + 1 < rawArguments.count else {
+                guard let rawIndex = optionValue(after: index, in: rawArguments) else {
                     return .failure("Missing value for --index.")
                 }
-                let rawIndex = rawArguments[index + 1]
                 guard let parsed = Int(rawIndex), parsed >= 0 else {
                     return .failure("Invalid --index value: \(rawIndex)")
                 }
@@ -613,10 +626,9 @@ enum LaunchNextCLI {
                 continue
             }
 
-            guard index + 1 < rawArguments.count else {
+            guard let value = optionValue(after: index, in: rawArguments) else {
                 return .failure("Missing value for \(token)")
             }
-            let value = rawArguments[index + 1]
             options[key] = value
             index += 2
         }
@@ -631,21 +643,26 @@ enum LaunchNextCLI {
         return Array(lines.suffix(cliHistoryMaxCount))
     }
 
-    private static func appendCLIHistoryEntry(command: String, commandArguments: [String]) {
-        guard let historyPath = cliHistoryFilePath() else { return }
+    static func historyEntry(command: String, commandArguments: [String]) -> String? {
+        // History stores one TUI command per line. Never split a multiline
+        // argument into independently executable history entries.
+        let tokens = [command] + commandArguments
+        guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !tokens.contains(where: { $0.contains(where: \.isNewline) }) else { return nil }
 
-        let commandName = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !commandName.isEmpty else { return }
-
-        var tokens = [commandName]
-        for argument in commandArguments {
-            if argument.isEmpty || argument.contains(" ") {
-                tokens.append("\"\(argument)\"")
-            } else {
-                tokens.append(argument)
+        return tokens.map { token in
+            guard token.isEmpty || token.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" || $0 == "\\" }) else {
+                return token
             }
-        }
-        let entry = tokens.joined(separator: " ")
+            let escaped = token.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        }.joined(separator: " ")
+    }
+
+    private static func appendCLIHistoryEntry(command: String, commandArguments: [String]) {
+        guard let entry = historyEntry(command: command, commandArguments: commandArguments),
+              let historyPath = cliHistoryFilePath() else { return }
 
         var lines = loadHistoryEntries(from: historyPath)
         if lines.last == entry { return }
@@ -1003,12 +1020,12 @@ enum LaunchNextCLI {
         }
     }
 
-    private enum CommandLineTokenizeResult {
+    enum CommandLineTokenizeResult {
         case success([String])
         case failure(String)
     }
 
-    private static func tokenizeCommandLine(_ input: String) -> CommandLineTokenizeResult {
+    static func tokenizeCommandLine(_ input: String) -> CommandLineTokenizeResult {
         var tokens: [String] = []
         var current = ""
         // A quoted empty string ("" or '') is a real, empty argument. Track that a
