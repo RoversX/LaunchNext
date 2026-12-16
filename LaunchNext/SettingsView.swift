@@ -41,6 +41,8 @@ struct SettingsView: View {
     @State private var showResetConfirm = false
     @State private var showResetAppearanceConfirm = false
     @State private var selectedSection: SettingsSection = .general
+    @AppStorage(WallpaperPresetCard.dismissedKey) private var wallpaperPresetDismissed = false
+    @State private var revealWallpaperPreset = false
     @State private var titleSearch: String = ""
     @State private var hasHiddenAppEntries: Bool = false
     @State private var hasNotHiddenAppEntries: Bool = false
@@ -84,7 +86,6 @@ struct SettingsView: View {
     @State private var showFolderQuickLaunchInfoPopover = false
     @State private var backgroundImageSourceSelection: AppStore.BackgroundImageSource
     @State private var hoveredBackgroundImageSource: AppStore.BackgroundImageSource?
-    @State private var requestingWallpaperAccess = false
     @State private var copiedCLICommand: String? = nil
     @State private var cliCommandActionMessage: String? = nil
     @State private var layoutModePreviewScope: LayoutModePreviewScope = .fullscreen
@@ -678,11 +679,18 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         .font(.title3.bold())
                         .padding(.horizontal, 24)
 
-                    ScrollView(showsIndicators: false) {
-                        scrollContent(for: section)
-                            // Keep glass overflow inside the scroll viewport,
-                            // rather than clipping it at the card's side edges.
-                            .padding(.horizontal, 24)
+                    ScrollViewReader { reader in
+                        ScrollView(showsIndicators: false) {
+                            scrollContent(for: section)
+                                // Keep glass overflow inside the scroll viewport,
+                                // rather than clipping it at the card's side edges.
+                                .padding(.horizontal, 24)
+                        }
+                        .onChange(of: section, initial: true) { _, section in
+                            guard section == .appearance, revealWallpaperPreset else { return }
+                            reader.scrollTo(LocalizationKey.wallpaperPresetTitle, anchor: .center)
+                            revealWallpaperPreset = false
+                        }
                     }
                     .scrollDisabled(section == .about || section == .general)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1323,6 +1331,18 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             Text(appStore.localized(.developmentForceOnboardingHint))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            updateControlButton(
+                title: appStore.localized(wallpaperPresetDismissed ? .wallpaperPresetShow : .wallpaperPresetVisible),
+                systemImage: wallpaperPresetDismissed ? "photo" : "checkmark.circle"
+            ) {
+                guard wallpaperPresetDismissed else { return }
+                wallpaperPresetDismissed = false
+                revealWallpaperPreset = true
+                selectedSection = .appearance
+            }
+            .disabled(!wallpaperPresetDismissed)
+            .opacity(wallpaperPresetDismissed ? 1 : 0.55)
 
             updateControlButton(
                 title: "Test update notification",
@@ -4749,15 +4769,27 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     }
 
     private var appearanceSection: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            appearancePrimarySection
-            Divider()
-                .padding(.vertical, 24)
-            appearanceSecondarySection
-            appearanceTertiarySection
-                .padding(.top, 16)
-            appearanceQuaternarySection
-                .padding(.top, 16)
+        let desktopWallpaperEnabled = appStore.backgroundImageEnabled && appStore.backgroundImageSource == .desktopWallpaper
+        // The recommendation uses a bundled image. Showing it alone must not read the user's wallpaper.
+        return WallpaperCaptureStatusReader(isNeeded: desktopWallpaperEnabled,
+                                            presetApplied: appStore.isDesktopWallpaperPresetActive) { status in
+            LazyVStack(alignment: .leading, spacing: 0) {
+                appearancePrimarySection(wallpaperStatus: status)
+                if !wallpaperPresetDismissed {
+                    WallpaperPresetCard(appStore: appStore, status: status) {
+                        wallpaperPresetDismissed = true
+                    }
+                    .padding(.top, 16)
+                    .id(LocalizationKey.wallpaperPresetTitle)
+                }
+                Divider()
+                    .padding(.vertical, 24)
+                appearanceSecondarySection
+                appearanceTertiarySection
+                    .padding(.top, 16)
+                appearanceQuaternarySection
+                    .padding(.top, 16)
+            }
         }
         .onAppear {
             syncLayoutModePreviewScopeToRuntime()
@@ -4768,7 +4800,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    private var appearancePrimarySection: some View {
+    private func appearancePrimarySection(wallpaperStatus: WallpaperCaptureStatus) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text(appStore.localized(.classicMode))
@@ -4997,7 +5029,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    WallpaperCapturePermissionView(appStore: appStore)
+                    WallpaperCapturePermissionView(appStore: appStore, status: wallpaperStatus)
                 }
             }
 
@@ -5111,9 +5143,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 
         return Button {
             backgroundImageSourceSelection = source
-            if source == .desktopWallpaper {
-                Task { await requestWallpaperAccessIfNeeded() }
-            }
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: symbolName)
@@ -5156,21 +5185,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         .help(appStore.localized(source == .desktopPreview ? .wallpaperPreviewHint : source.localizationKey))
         .accessibilityLabel(appStore.localized(source.localizationKey))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    @MainActor
-    private func requestWallpaperAccessIfNeeded() async {
-        guard !requestingWallpaperAccess,
-              let screen = AppDelegate.shared?.launchpadWindow?.screen ?? NSScreen.main else { return }
-        requestingWallpaperAccess = true
-        defer { requestingWallpaperAccess = false }
-        let readable = await BackgroundImageController.canReadStaticWallpaper(for: screen)
-        guard !Task.isCancelled, appStore.backgroundImageEnabled,
-              backgroundImageSourceSelection == .desktopWallpaper, !readable else { return }
-        let access = WallpaperCaptureAccess.shared
-        access.refresh()
-        guard !access.isGranted else { return }
-        if access.hasRequested { access.openSettings() } else { access.request() }
     }
 
     private func handleBackgroundImageSourceSelection(_ source: AppStore.BackgroundImageSource) {

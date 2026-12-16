@@ -49,6 +49,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     private var pendingShow = false
     private var pendingHide = false
     private var engineMigrationReminder: EngineMigrationReminder?
+    private let wallpaperPermissionGuide = WallpaperPermissionGuide()
+    private var pendingWallpaperGuideSource: WallpaperGuideSource?
     private var isHeadlessCLIRuntime = false
     private var isHeadlessTUIRuntime = false
     private var isPerformingExternalSystemDrag = false
@@ -1529,6 +1531,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     func presentLaunchError(_ error: Error, for url: URL) { }
     
     func showWindow() {
+        pendingWallpaperGuideSource = nil
+        wallpaperPermissionGuide.dismiss()
         pendingShow = true
         pendingHide = false
         startPendingWindowTransition()
@@ -1544,6 +1548,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         pendingHide = true
         pendingShow = false
         startPendingWindowTransition()
+    }
+
+    func openWallpaperPermissionGuide(from source: WallpaperGuideSource) {
+        guard appStore.backgroundImageEnabled, appStore.backgroundImageSource == .desktopWallpaper else { return }
+        let access = WallpaperCaptureAccess.shared
+        access.refresh()
+        guard !access.isGranted else { return }
+        pendingWallpaperGuideSource = source
+        wallpaperPermissionGuide.prepare(source, animate: appStore.enableAnimations)
+        appStore.isSetting = false
+        hideWindow()
     }
 
     func openExternalURL(_ url: URL) {
@@ -1742,7 +1757,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
             self.appStore.openFolder = nil
             self.appStore.saveAllOrder()
             NotificationCenter.default.post(name: .launchpadWindowHidden, object: nil)
-            if wasVisible, let reminder = self.engineMigrationReminder {
+            if let source = self.pendingWallpaperGuideSource {
+                self.pendingWallpaperGuideSource = nil
+                if !self.isTerminating && !self.wallpaperPermissionGuide.open(
+                    title: self.appStore.localized(.wallpaperCaptureAllow),
+                    instructions: self.appStore.localized(.wallpaperCaptureGuideInstructions),
+                    closeLabel: self.appStore.localized(.cancel),
+                    source: source
+                ) {
+                    self.showWindow()
+                    self.appStore.isSetting = true
+                    NSSound.beep()
+                }
+            } else if wasVisible, let reminder = self.engineMigrationReminder {
                 Task { @MainActor in
                     await reminder.afterDismissal(canPresent: {
                         !self.windowIsVisible && !self.pendingShow && !self.isTerminating && self.appStore.needsEngineMigration
@@ -1832,6 +1859,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wallpaperPermissionGuide.dismiss()
         stopCLIEndpointMonitor()
         ControllerInputManager.shared.stop()
     }

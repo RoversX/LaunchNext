@@ -1042,13 +1042,19 @@ final class BackgroundImageController: ObservableObject {
         WallpaperDiagnostics.record("cache.retained displays=\(retained.count) imageBytes=\(costs.filter { retained.contains($0.key) }.values.reduce(0, +))")
     }
 
-    static func canReadStaticWallpaper(for screen: NSScreen) async -> Bool {
+    static func canReadStaticWallpaper(for screen: NSScreen, desktopImageURL: URL?) async -> Bool {
         guard let displayID = displayID(for: screen), let layout = StaticLayout(screen: screen) else { return false }
-        let url = NSWorkspace.shared.desktopImageURL(for: screen)
-        return await Task.detached(priority: .utility) {
-            guard let source = Self.resolveWallpaperIdentity(displayID: displayID, desktopImageURL: url).verifiedStaticURL else { return false }
+        let work = Task.detached(priority: .utility) {
+            guard !Task.isCancelled,
+                  let source = Self.resolveWallpaperIdentity(displayID: displayID, desktopImageURL: desktopImageURL).verifiedStaticURL,
+                  !Task.isCancelled else { return false }
             return layout.render(url: source) != nil
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     private func refreshCustom(path: String, targetMaxDimension: Int) {

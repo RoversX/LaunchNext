@@ -783,6 +783,16 @@ final class AppStore: ObservableObject {
         }
     }
 
+    var isDesktopWallpaperPresetActive: Bool {
+        backgroundImageEnabled && backgroundImageSource == .desktopWallpaper && launchpadBackgroundStyle == .unfiltered
+    }
+
+    func applyDesktopWallpaperPreset() {
+        backgroundImageSource = .desktopWallpaper
+        backgroundImageEnabled = true
+        launchpadBackgroundStyle = .unfiltered
+    }
+
     @Published var customBackgroundImagePath: String = {
         UserDefaults.standard.string(forKey: AppStore.customBackgroundImagePathKey) ?? ""
     }() {
