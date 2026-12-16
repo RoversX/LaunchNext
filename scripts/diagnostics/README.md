@@ -78,8 +78,15 @@ fixture checks that dead links do not preserve deleted folders across scans or
 restart. Another fixture mounts a second image with the same volume name at the
 same mount point, as when two drives are both named Untitled. The scanner
 compares volume UUIDs, so the linked app keeps its slot, also across a restart,
-until its own disk returns. Use `--discovery-source <path>` with the scan runner
-for a before/after comparison against an older discovery source.
+until its own disk returns. For a before/after comparison, pass matching
+`--app-store <path>` and `--discovery-source <path>` snapshots to the scan runner.
+Snapshots predating bundle replacement tracking run the shared checks only.
+
+The replacement checks remove temporary bundles and verify that the grid,
+folders and search stop showing them. They cover restoration of positions and
+pins after a restart, temporary access loss, a scan crossing the deadline and
+overlapping updates. They also check that a confirmed uninstall closes its gap
+and that restoring an app never displaces a full page.
 
 The suite also compiles the production search engine and LaunchpadView's
 `filteredItems` to check hidden apps in search. With the option off, a hidden

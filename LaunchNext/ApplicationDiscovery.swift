@@ -25,6 +25,27 @@ nonisolated struct ApplicationDiscoveryVolume: Codable, Hashable, Sendable {
     var uuid: String? = nil
 }
 
+/// A short-lived placement hint, never a launchable item or an offline placeholder.
+nonisolated struct ApplicationReplacement: Codable, Equatable, Sendable {
+    var deadline: Date
+    let path: String
+    let folderID: String?
+    var position: Int
+    let pinned: Bool
+
+    // Positions include absent siblings. Compaction never crosses a page or
+    // folder boundary, and all gaps refer to the same pre-compaction order.
+    func closingGaps(_ gaps: [Self], pageSize: Int) -> Self {
+        var result = self
+        for gap in gaps where gap.folderID == folderID && gap.position < position {
+            if folderID != nil || gap.position / pageSize == position / pageSize {
+                result.position -= 1
+            }
+        }
+        return result
+    }
+}
+
 nonisolated struct ApplicationDiscoveryIndex: Codable, Equatable, Sendable {
     static let defaultsKey = "applicationDiscoveryIndex.v1"
 
@@ -33,9 +54,11 @@ nonisolated struct ApplicationDiscoveryIndex: Codable, Equatable, Sendable {
     var displayNames: [String: String] = [:]
     var targetsByPath: [String: String] = [:]
     var volumesByTarget: [String: ApplicationDiscoveryVolume] = [:]
+    // Keep the first deadline across rescans and app restarts.
+    var pendingReplacements: [String: ApplicationReplacement] = [:]
 
     private enum CodingKeys: String, CodingKey {
-        case originsByTarget, unresolvedLegacySources, displayNames, targetsByPath, volumesByTarget
+        case originsByTarget, unresolvedLegacySources, displayNames, targetsByPath, volumesByTarget, pendingReplacements
     }
 
     static func load(from defaults: UserDefaults) -> Self {
@@ -58,6 +81,7 @@ extension ApplicationDiscoveryIndex {
         displayNames = try values.decodeIfPresent([String: String].self, forKey: .displayNames) ?? [:]
         targetsByPath = try values.decodeIfPresent([String: String].self, forKey: .targetsByPath) ?? [:]
         volumesByTarget = try values.decodeIfPresent([String: ApplicationDiscoveryVolume].self, forKey: .volumesByTarget) ?? [:]
+        pendingReplacements = try values.decodeIfPresent([String: ApplicationReplacement].self, forKey: .pendingReplacements) ?? [:]
     }
 }
 
@@ -68,6 +92,7 @@ nonisolated struct ApplicationDiscoverySnapshot: Sendable {
     var index: ApplicationDiscoveryIndex
     var shouldRetry: Bool
     var canonicalPathsBySavedPath: [String: String]
+    var replacementCandidates = Set<String>()
     // Readable saved apps below an unlisted directory may still have a
     // verifiable source. These hints are never persisted as observed origins.
     var legacyOriginsByTarget: [String: Set<ApplicationDiscoveryOrigin>] = [:]
@@ -113,6 +138,8 @@ nonisolated struct ApplicationDiscoverySnapshot: Sendable {
 
 /// Synchronous filesystem work. The caller runs this scanner on a background queue.
 nonisolated enum ApplicationDiscoveryScanner {
+    static let replacementGracePeriod: TimeInterval = 15
+
     private enum PathState {
         case present
         case missing
@@ -151,6 +178,9 @@ nonisolated enum ApplicationDiscoveryScanner {
         customSourcePaths: Set<String>,
         savedPaths: Set<String>,
         previousIndex: ApplicationDiscoveryIndex,
+        protectReplacements: Bool = false,
+        uninstallTargets: Set<String> = [],
+        scanStarted: Date = Date(),
         isValidApplication: (URL) -> Bool
     ) -> ApplicationDiscoverySnapshot {
         let manager = FileManager.default
@@ -425,6 +455,45 @@ nonisolated enum ApplicationDiscoveryScanner {
             }
         }
 
+        // A direct bundle can disappear briefly during an update. Remove it
+        // normally, but tell the layout which positions are worth remembering.
+        // Deleted links, sources and parent directories are not replacements.
+        var replacementCandidates = Set<String>()
+        if protectReplacements {
+            for target in aliasesByTarget.keys where !available.contains(target) {
+                guard !uninstallTargets.contains(target),
+                      let origins = previousIndex.originsByTarget[target] else { continue }
+                let direct = origins.filter { origin in
+                    guard origin.entryPath == target, let source = sources[origin.sourcePath] else { return false }
+                    return ApplicationPath.isPath(target, within: source.root)
+                }
+                guard !direct.isEmpty else { continue }
+                let pending = previousIndex.pendingReplacements[target]
+                if unavailable.contains(target) {
+                    guard pending != nil else { continue }
+                } else {
+                    let parent = URL(fileURLWithPath: target).deletingLastPathComponent().path
+                    switch sourceRootState(parent, manager: manager) {
+                    case .directory: break
+                    case .inaccessible where pending != nil: break
+                    default: continue
+                    }
+                }
+                if let pending {
+                    // A scan started before expiry may have visited this source
+                    // before the app returned. Leave the final check its hint,
+                    // even if this pass temporarily lost access to the parent.
+                    let remaining = pending.deadline.timeIntervalSince(scanStarted)
+                    guard remaining > 0, remaining <= replacementGracePeriod else { continue }
+                    index.pendingReplacements[target] = pending
+                } else {
+                    replacementCandidates.insert(target)
+                }
+                index.originsByTarget[target, default: []].formUnion(direct)
+                index.displayNames.removeValue(forKey: target)
+            }
+        }
+
         let applicationURLs = available.sorted().map { URL(fileURLWithPath: $0) }
         let indexedTargets = Set(index.originsByTarget.keys).union(index.unresolvedLegacySources.keys)
         index.targetsByPath = previousIndex.targetsByPath.filter { indexedTargets.contains($0.value) }
@@ -450,6 +519,7 @@ nonisolated enum ApplicationDiscoveryScanner {
             index: index,
             shouldRetry: shouldRetry,
             canonicalPathsBySavedPath: canonicalPathsBySavedPath,
+            replacementCandidates: replacementCandidates,
             legacyOriginsByTarget: legacyOriginsByTarget
         )
     }

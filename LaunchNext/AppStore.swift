@@ -2474,6 +2474,7 @@ final class AppStore: ObservableObject {
     private enum ApplicationReconciliationReason: Hashable {
         case initial
         case fileSystemEvent
+        case replacementCheck
         case externalUninstallerReturn
         case engineChange
         case staleWindowFallback
@@ -2491,9 +2492,10 @@ final class AppStore: ObservableObject {
     private var applicationReconciliationReasons: Set<ApplicationReconciliationReason> = []
     private var applicationReconciliationInProgress = false
     private var applicationReconciliationWorkItem: DispatchWorkItem?
+    private var applicationRemovalCheck: DispatchWorkItem?
     /// The last scan that applied its snapshot, including partial scans.
     private var lastSuccessfulApplicationReconciliationAt: Date?
-    private var needsReconciliationAfterExternalUninstall = false
+    private var pendingExternalUninstallTargets = Set<String>()
     private var applicationDiscoveryIndex = ApplicationDiscoveryIndex.load(from: .standard)
     private let applicationDiscoveryDefaults = UserDefaults.standard
     private var applicationScanSnapshot: ApplicationDiscoverySnapshot?
@@ -2817,6 +2819,14 @@ final class AppStore: ObservableObject {
             applicationDiscoveryIndex.originsByTarget[target] = []
             applicationDiscoveryIndex.unresolvedLegacySources.removeValue(forKey: target)
             applicationDiscoveryIndex.displayNames.removeValue(forKey: target)
+        }
+        let discarded = removedTargets.compactMap { applicationDiscoveryIndex.pendingReplacements.removeValue(forKey: $0) }
+        if !discarded.isEmpty {
+            let pageSize = max(itemsPerPage, 1)
+            applicationDiscoveryIndex.pendingReplacements = applicationDiscoveryIndex.pendingReplacements.mapValues {
+                $0.closingGaps(discarded, pageSize: pageSize)
+            }
+            scheduleApplicationRemovalCheck()
         }
         if applicationDiscoveryIndex != previousIndex {
             applicationDiscoveryIndex.save(to: applicationDiscoveryDefaults)
@@ -3645,6 +3655,8 @@ final class AppStore: ObservableObject {
         resetLayoutAfterApplicationScan = false
         applicationScanSnapshot = nil
         applicationDiscoveryIndex = discoveryIndex
+        applicationRemovalCheck?.cancel()
+        applicationRemovalCheck = nil
         applicationDiscoveryIndex.save(to: applicationDiscoveryDefaults)
         lastSuccessfulApplicationReconciliationAt = nil
         loadAllOrder()
@@ -3674,7 +3686,7 @@ final class AppStore: ObservableObject {
     func reconcileApplicationsOnWindowShow() {
         guard hasPerformedInitialScan else { return }
 
-        if needsReconciliationAfterExternalUninstall {
+        if !pendingExternalUninstallTargets.isEmpty {
             requestApplicationReconciliation(reason: .externalUninstallerReturn)
             return
         }
@@ -3723,6 +3735,106 @@ final class AppStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
+    // Independent of the event debounce and transient scan retry budget.
+    // The final scan also catches a replacement whose install event was missed.
+    private func scheduleApplicationRemovalCheck() {
+        applicationRemovalCheck?.cancel()
+        applicationRemovalCheck = nil
+        // A slow scan may finish with its deadline check already queued.
+        guard !applicationReconciliationReasons.contains(.replacementCheck),
+              let deadline = applicationDiscoveryIndex.pendingReplacements.values.map(\.deadline).min() else { return }
+        let check = DispatchWorkItem { [weak self] in
+            self?.requestApplicationReconciliation(reason: .replacementCheck)
+        }
+        applicationRemovalCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow), execute: check)
+    }
+
+    private func discardPendingReplacements() {
+        guard !applicationDiscoveryIndex.pendingReplacements.isEmpty else { return }
+        applicationReconciliationGeneration += 1
+        applicationDiscoveryIndex.pendingReplacements.removeAll()
+        applicationDiscoveryIndex.save(to: applicationDiscoveryDefaults)
+        scheduleApplicationRemovalCheck()
+    }
+
+    private func rememberReplacements(in snapshot: inout ApplicationDiscoverySnapshot,
+                                      returning: [ApplicationReplacement]) {
+        guard !snapshot.replacementCandidates.isEmpty else { return }
+        let deadline = Date().addingTimeInterval(ApplicationDiscoveryScanner.replacementGracePeriod)
+        let prior = (returning + snapshot.index.pendingReplacements.values).sorted { $0.position < $1.position }
+        let pageSize = max(itemsPerPage, 1)
+
+        func remember(_ path: String, at index: Int, folder: FolderInfo? = nil) {
+            let key = standardizedFilePath(path)
+            let target = snapshot.canonicalPathsBySavedPath[key] ?? key
+            guard snapshot.replacementCandidates.contains(target), !hiddenAppPaths.contains(path) else { return }
+            // Count earlier gaps in this page or folder so staggered updates
+            // can finish in any order without swapping the returning apps.
+            var position = index
+            for gap in prior where gap.folderID == folder?.id && gap.position <= position {
+                if folder != nil || gap.position / pageSize == index / pageSize { position += 1 }
+            }
+            snapshot.index.pendingReplacements[target] = ApplicationReplacement(
+                deadline: deadline, path: path, folderID: folder?.id, position: position,
+                pinned: folder?.pinnedAppPaths.contains(key) == true)
+        }
+        for (index, item) in items.enumerated() {
+            switch item {
+            case .app(let app): remember(app.url.path, at: index)
+            case .missingApp(let placeholder): remember(placeholder.bundlePath, at: index)
+            case .folder, .empty: break
+            }
+        }
+        for folder in folders {
+            for (index, app) in folder.apps.enumerated() {
+                remember(app.url.path, at: index, folder: folder)
+            }
+        }
+    }
+
+    private func restoreReplacements(_ returning: [ApplicationReplacement], appsByPath: [String: AppInfo],
+                                     items: inout [LaunchpadItem], folders: inout [FolderInfo]) {
+        let pageSize = max(itemsPerPage, 1)
+        let pending = applicationDiscoveryIndex.pendingReplacements.values
+        var placed = Set(folders.flatMap { $0.apps.map(\.url.path) })
+        for item in items {
+            if case .app(let app) = item { placed.insert(app.url.path) }
+            if case .missingApp(let placeholder) = item { placed.insert(placeholder.bundlePath) }
+        }
+        // Folder members are already filtered. Grid removals are compacted
+        // later in this pass, so a newly missing grid app still owns a slot.
+        let gaps = pending.filter { !placed.contains($0.path) }
+        for saved in returning.sorted(by: { $0.position < $1.position }) {
+            guard let app = appsByPath[saved.path], !hiddenAppPaths.contains(saved.path),
+                  saved.position >= 0, placed.insert(saved.path).inserted else { continue }
+            let page = saved.position / pageSize
+            let position = max(0, saved.closingGaps(gaps, pageSize: pageSize).position)
+            if let id = saved.folderID {
+                guard let i = folders.firstIndex(where: { $0.id == id }) else { continue }
+                let offset = min(position, folders[i].apps.count)
+                folders[i].apps.insert(app, at: offset)
+                if saved.pinned { folders[i].pinnedAppPaths.append(saved.path) }
+                folders[i] = folderWithValidQuickLaunchPins(folders[i])
+            } else {
+                // The last page need not have explicit tokens for unused slots.
+                // A full page must never push a user's items onto the next one.
+                guard position <= items.count else { continue }
+                let pageEnd = (page + 1) * pageSize
+                let end = min(items.count, pageEnd)
+                if let hole = items[position..<end].lastIndex(where: {
+                    if case .empty = $0 { return true }
+                    return false
+                }) {
+                    items.remove(at: hole)
+                } else if items.count >= pageEnd {
+                    continue
+                }
+                items.insert(.app(app), at: position)
+            }
+        }
+    }
+
     private func startPendingApplicationReconciliation() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
@@ -3760,9 +3872,6 @@ final class AppStore: ObservableObject {
             // Partial scans count too. Otherwise a persistent error makes every
             // window show rescan and every retry rebuild and save the layout.
             lastSuccessfulApplicationReconciliationAt = Date()
-            if reasons.contains(.externalUninstallerReturn) {
-                needsReconciliationAfterExternalUninstall = false
-            }
         }
         // Only a complete scan restores the retry budget. While an error
         // persists, each later request then costs one scan, not three.
@@ -3828,8 +3937,11 @@ final class AppStore: ObservableObject {
         let generation = applicationReconciliationGeneration
         let previousIndex = applicationDiscoveryIndex
         let previousApps = apps
-        let savedPathOrder = applicationLayoutPathOrder
+        let savedPathOrder = applicationLayoutPathOrder + previousIndex.pendingReplacements.values.map(\.path)
+        let scanStarted = Date()
         let savedPaths = Set(savedPathOrder.map(standardizedFilePath))
+        let protectReplacements = !resetLayoutAfterApplicationScan
+        let uninstallTargets = pendingExternalUninstallTargets
 
         DispatchQueue.global(qos: .userInitiated).async {
             var snapshot = ApplicationDiscoveryScanner.scan(
@@ -3837,6 +3949,9 @@ final class AppStore: ObservableObject {
                 customSourcePaths: customSources,
                 savedPaths: savedPaths,
                 previousIndex: previousIndex,
+                protectReplacements: protectReplacements,
+                uninstallTargets: uninstallTargets,
+                scanStarted: scanStarted,
                 isValidApplication: self.isValidApp
             )
             // Keep saved path spellings as layout identities; source discovery
@@ -3881,11 +3996,37 @@ final class AppStore: ObservableObject {
                 if self.applicationScanSnapshot?.unavailablePaths != snapshot.unavailablePaths {
                     reconciliationReasons.insert(.sourceChange)
                 }
+                var returning: [ApplicationReplacement] = []
+                var discarded: [ApplicationReplacement] = []
+                for (target, saved) in previousIndex.pendingReplacements where snapshot.index.pendingReplacements[target] == nil {
+                    if protectReplacements, !uninstallTargets.contains(target),
+                       foundByPath[saved.path] != nil, !self.hiddenAppPaths.contains(saved.path),
+                       snapshot.canonicalPathsBySavedPath[ApplicationPath.standardized(saved.path)] == target,
+                       saved.deadline >= scanStarted || reasons.contains(.replacementCheck) {
+                        returning.append(saved)
+                    } else {
+                        discarded.append(saved)
+                    }
+                }
+                // Close permanent gaps once, including in the positions we
+                // persist for later scans. New gaps use the adjusted order.
+                if !discarded.isEmpty {
+                    let pageSize = max(self.itemsPerPage, 1)
+                    returning = returning.map { $0.closingGaps(discarded, pageSize: pageSize) }
+                    snapshot.index.pendingReplacements = snapshot.index.pendingReplacements.mapValues {
+                        $0.closingGaps(discarded, pageSize: pageSize)
+                    }
+                }
+                self.rememberReplacements(in: &snapshot, returning: returning)
                 self.applicationScanSnapshot = snapshot
+                if reasons.contains(.externalUninstallerReturn) {
+                    self.pendingExternalUninstallTargets.subtract(uninstallTargets)
+                }
                 if self.applicationDiscoveryIndex != snapshot.index {
                     self.applicationDiscoveryIndex = snapshot.index
                     self.applicationDiscoveryIndex.save(to: self.applicationDiscoveryDefaults)
                 }
+                self.scheduleApplicationRemovalCheck()
                 // The scan saw hidden apps too; only those it found stay searchable.
                 self.replaceHiddenApplicationInventory(withScanned: newApps)
                 let didApplyChanges: Bool
@@ -3899,7 +4040,7 @@ final class AppStore: ObservableObject {
                     self.saveAllOrder()
                     didApplyChanges = true
                 } else {
-                    didApplyChanges = self.processScannedApplications(newApps, reasons: reconciliationReasons)
+                    didApplyChanges = self.processScannedApplications(newApps, reasons: reconciliationReasons, returning: returning)
                 }
                 if didApplyChanges {
                     self.generateCacheAfterScan(rebuild: reasons.contains(.engineChange))
@@ -3920,10 +4061,11 @@ final class AppStore: ObservableObject {
     @discardableResult
     private func processScannedApplications(
         _ newApps: [AppInfo],
-        reasons: Set<ApplicationReconciliationReason>
+        reasons: Set<ApplicationReconciliationReason>,
+        returning: [ApplicationReplacement]
     ) -> Bool {
         // 保存当前 items 的顺序和结构
-        let currentItems = self.items
+        var currentItems = self.items
 
         func inventoryPaths(apps: [AppInfo], folders: [FolderInfo]) -> Set<String> {
             var paths = Set(apps.map { standardizedFilePath($0.url.path) })
@@ -3956,7 +4098,7 @@ final class AppStore: ObservableObject {
         var updatedApps = self.apps.compactMap(refreshedApp)
 
         // 同步更新文件夹中的应用对象，确保名称/图标及时刷新
-        let reconciledFolders = folders.map { folder -> FolderInfo in
+        var reconciledFolders = folders.map { folder -> FolderInfo in
             var updatedFolder = folder
             updatedFolder.apps = folder.apps.compactMap(refreshedApp)
             return folderWithValidQuickLaunchPins(updatedFolder)
@@ -3970,6 +4112,10 @@ final class AppStore: ObservableObject {
 
         // 第三步：将新增应用添加到末尾，保持现有应用顺序不变
         updatedApps.append(contentsOf: newAppsToAdd)
+
+        if !returning.isEmpty {
+            restoreReplacements(returning, appsByPath: freshMap, items: &currentItems, folders: &reconciledFolders)
+        }
 
         let nextInventoryPaths = inventoryPaths(apps: updatedApps, folders: reconciledFolders)
         let inventoryChanged = previousInventoryPaths != nextInventoryPaths
@@ -3991,7 +4137,7 @@ final class AppStore: ObservableObject {
         self.apps = updatedApps
         pruneHiddenAppsFromAppList()
         self.folders = sanitizedFolders(reconciledFolders)
-        if engineChanged, let openID = openFolder?.id {
+        if let openID = openFolder?.id {
             openFolder = folders.first { $0.id == openID }
         }
 
@@ -4394,6 +4540,7 @@ final class AppStore: ObservableObject {
     deinit {
         autoCheckTimer?.cancel()
         applicationReconciliationWorkItem?.cancel()
+        applicationRemovalCheck?.cancel()
         stopAutoRescan()
         let center = NSWorkspace.shared.notificationCenter
         volumeObservers.forEach { center.removeObserver($0) }
@@ -6532,7 +6679,7 @@ final class AppStore: ObservableObject {
         let target = app.url.resolvingSymlinksInPath()
         guard FileManager.default.fileExists(atPath: target.path) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
-        needsReconciliationAfterExternalUninstall = true
+        pendingExternalUninstallTargets.insert(standardizedFilePath(target.path))
         NSWorkspace.shared.open([target], withApplicationAt: helper, configuration: configuration) { _, _ in }
         return true
     }
@@ -6858,6 +7005,7 @@ final class AppStore: ObservableObject {
 
         guard !rebuiltItems.isEmpty else { return false }
 
+        discardPendingReplacements()
         apps = candidates.map(\.app)
         pruneHiddenAppsFromAppList()
         folders = sanitizedFolders(rebuiltFolders)
@@ -7235,6 +7383,7 @@ final class AppStore: ObservableObject {
         DispatchQueue.main.async {
             
             // 设置新的数据
+            self.discardPendingReplacements()
             self.folders = self.sanitizedFolders(importedFolders)
             self.items = self.filteredItemsRemovingHidden(from: newItems)
             

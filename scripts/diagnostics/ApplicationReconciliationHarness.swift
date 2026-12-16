@@ -109,8 +109,14 @@ final class ProbeStore {
     }
     private(set) var reconciliationStartCount = 0
     var applicationReconciliationWorkItem: DispatchWorkItem?
+    var applicationRemovalCheck: DispatchWorkItem?
     var lastSuccessfulApplicationReconciliationAt: Date?
-    var needsReconciliationAfterExternalUninstall = false
+    var pendingExternalUninstallTargets = Set<String>()
+    // Older --app-store snapshots used a single flag for all uninstall requests.
+    var needsReconciliationAfterExternalUninstall: Bool {
+        get { !pendingExternalUninstallTargets.isEmpty }
+        set { if !newValue { pendingExternalUninstallTargets.removeAll() } }
+    }
     // Retained so --app-store can still execute pre-index source snapshots.
     private var unavailableApplicationDirectories = Set<String>()
     private var retainedUnscannedApplicationPaths = Set<String>()
@@ -540,6 +546,366 @@ func testActualRemoval(_ root: URL) throws {
     try expect(!remaining.contains { $0.contains("SavedTop.app") || $0.contains("SavedFolder.app") },
                "previously unavailable paths hid a real removal after access recovered")
 }
+
+#if BUNDLE_REPLACEMENTS
+// Shorten the wait in the persisted index. The restarted store still uses the
+// production timer, scanner, restoration logic and SwiftData layout.
+func setReplacementDeadline(_ deadline: Date, in fixture: Fixture, paths: Set<String>) throws {
+    var index = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults)
+    let targets = index.pendingReplacements.filter { paths.contains($0.value.path) }.keys
+    try expect(targets.count == paths.count, "missing expected pending replacements")
+    for target in targets { index.pendingReplacements[target]?.deadline = deadline }
+    index.save(to: fixture.discoveryDefaults)
+}
+
+func testBundleReplacement(_ root: URL, restart: Bool) throws {
+    let fixture = try Fixture(root: root, name: "bundle-replacement-\(restart)")
+    var store = try fixture.seedLayout()
+    let top = fixture.source.appendingPathComponent("Visible.app")
+    let member = fixture.restricted.appendingPathComponent("SavedFolder.app")
+    for url in [top, member] { try fixture.fileManager.removeItem(at: url) }
+
+    if restart {
+        store = fixture.store(restarting: true)
+        store.performInitialScanIfNeeded()
+    } else {
+        store.fileSystemEventRescan()
+    }
+    try finishScan(store)
+    let pending = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults).pendingReplacements
+    let during = try savedLayout(store)
+    try expect(pending.count == 2, "missing replacement positions")
+    try expect(during.compactMap(\.app) == [fixture.originalLayout[2].app!] &&
+               during.flatMap(\.folderApps).isEmpty && during.flatMap(\.pins).isEmpty,
+               "removed apps still appear in the visible saved layout")
+    try expect(store.missingPlaceholders.isEmpty && !store.items.contains {
+        if case .missingApp = $0 { return true }; return false
+    }, "removed app left a placeholder during the replacement window")
+    let searchPaths = appPaths(store.search("Visible")) + appPaths(store.search("SavedFolder"))
+    try expect(store.folders.first?.apps.isEmpty == true &&
+               Set(searchPaths).isDisjoint(with: pending.values.map(\.path)),
+               "removed app remained visible in a folder or search")
+    store.searchText = ""
+    store.searchQuery = ""
+
+    if restart {
+        store = fixture.store(restarting: true)
+        store.performInitialScanIfNeeded()
+        try finishScan(store)
+    }
+    store.refresh()
+    try finishScan(store)
+    let refreshed = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults)
+    try expect(refreshed.pendingReplacements == pending, "restart or manual refresh extended the grace period")
+
+    for url in [top, member] { try fixture.createApp(url) }
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    let recovered = try savedLayout(store)
+    try expect(recovered == fixture.originalLayout && store.applicationRemovalCheck == nil,
+               "returning apps did not recover in place or left a removal check running")
+    try expect(!store.items.contains { if case .missingApp = $0 { return true }; return false },
+               "a replacement kept its unavailable placeholder")
+}
+
+func testScheduledRemovalCheck(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "bundle-removal-deadline")
+    var store = try fixture.seedLayout()
+    let top = fixture.source.appendingPathComponent("Visible.app")
+    let member = fixture.restricted.appendingPathComponent("SavedFolder.app")
+    for url in [top, member] { try fixture.fileManager.removeItem(at: url) }
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    // Simulate a restart near the original deadline. Only one app returns,
+    // without sending a second filesystem notification.
+    try setReplacementDeadline(Date().addingTimeInterval(1), in: fixture,
+                               paths: [fixture.originalLayout[0].app!, fixture.originalLayout[1].folderApps[0]])
+    store = fixture.store(restarting: true)
+    store.performInitialScanIfNeeded()
+    try finishScan(store)
+    let starts = store.reconciliationStartCount
+    try fixture.createApp(top)
+    try waitForScheduledScan(store, after: starts)
+    let rows = try savedLayout(store)
+    try expect(rows.count == 3 && rows.first?.app == fixture.originalLayout.first?.app &&
+               rows[1].folderApps.isEmpty && rows[1].pins.isEmpty,
+               "scheduled scan failed to distinguish a replacement from an uninstall")
+    try expect(store.applicationRemovalCheck == nil && !store.items.contains {
+        if case .missingApp = $0 { return true }; return false
+    }, "confirmed removal left a timer or placeholder")
+}
+
+func testScanSpanningReplacementDeadline(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "replacement-slow-scan")
+    var store = try fixture.seedLayout()
+    let member = fixture.originalLayout[1].folderApps[0]
+    try fixture.fileManager.removeItem(atPath: member)
+    store.rescan()
+    try finishScan(store)
+
+    // The second source sorts after Applications, so the scan has already
+    // missed the member when the installer puts it back.
+    let slow = fixture.directory.appendingPathComponent("ZZZ/Slow.app")
+    try fixture.createApp(slow)
+    let deadline = Date().addingTimeInterval(1)
+    try setReplacementDeadline(deadline, in: fixture, paths: [member])
+    store = fixture.store(restarting: true)
+    store.systemApplicationSearchPaths.append(slow.deletingLastPathComponent().path)
+    store.performInitialScanIfNeeded()
+    try finishScan(store)
+    let starts = store.reconciliationStartCount
+    var returnedAt: Date?
+    store.afterApplicationValidation = { url in
+        guard url.lastPathComponent == "Slow.app", returnedAt == nil else { return }
+        try? fixture.createApp(URL(fileURLWithPath: member))
+        returnedAt = Date()
+        Thread.sleep(until: deadline.addingTimeInterval(0.1))
+    }
+    store.rescan()
+    try finishScan(store)
+    try expect((returnedAt ?? .distantFuture) < deadline, "test missed the replacement window")
+    if store.reconciliationStartCount == starts + 1 {
+        try waitForScheduledScan(store, after: starts + 1)
+    }
+    try expect(store.reconciliationStartCount == starts + 2, "one deadline triggered duplicate scans")
+    let rows = try savedLayout(store)
+    try expect(rows.flatMap(\.folderApps) == [member] && rows.flatMap(\.pins) == [member] &&
+               !rows.compactMap(\.app).contains(member) && store.applicationRemovalCheck == nil,
+               "a slow scan discarded placement before the scheduled recheck")
+}
+
+func testUnreadablePendingReplacement(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "replacement-unreadable")
+    defer { fixture.restorePermissions() }
+    let store = try fixture.seedLayout()
+    let member = fixture.originalLayout[1].folderApps[0]
+    try fixture.fileManager.removeItem(atPath: member)
+    store.rescan()
+    try finishScan(store)
+    let pending = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults).pendingReplacements
+    try fixture.denySubdirectory()
+    store.rescan()
+    try finishScan(store)
+    let during = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults).pendingReplacements
+    let rows = try savedLayout(store)
+    try expect(pending.count == 1 && during == pending && !persistedApplicationPaths(rows).contains(member),
+               "access failure dropped, extended or exposed the pending app")
+    fixture.restorePermissions()
+    try fixture.createApp(URL(fileURLWithPath: member))
+    store.rescan()
+    try finishScan(store)
+    let restored = try savedLayout(store)
+    try expect(restored == fixture.originalLayout, "access recovery lost the folder member or pin")
+}
+
+func testDiscardPendingReplacement(_ root: URL, parentDeleted: Bool) throws {
+    let fixture = try Fixture(root: root, name: "replacement-discard-\(parentDeleted)")
+    defer { fixture.restorePermissions() }
+    var store = try fixture.seedLayout()
+    let member = fixture.originalLayout[1].folderApps[0]
+    try fixture.fileManager.removeItem(atPath: member)
+    store.rescan()
+    try finishScan(store)
+    try expect(store.applicationRemovalCheck != nil, "missing initial removal check")
+    if parentDeleted {
+        try fixture.fileManager.removeItem(at: fixture.restricted)
+        store.rescan()
+    } else {
+        try setReplacementDeadline(.distantPast, in: fixture, paths: [member])
+        try fixture.denySubdirectory()
+        store = fixture.store(restarting: true)
+        store.performInitialScanIfNeeded()
+    }
+    try finishScan(store)
+    let pending = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults).pendingReplacements
+    try expect(pending.isEmpty && store.applicationRemovalCheck == nil,
+               "a deleted parent or expired inaccessible app retained its placement")
+    fixture.restorePermissions()
+    try fixture.createApp(URL(fileURLWithPath: member))
+    store.rescan()
+    try finishScan(store)
+    let rows = try savedLayout(store)
+    try expect(rows.flatMap(\.folderApps).isEmpty && rows.flatMap(\.pins).isEmpty &&
+               rows.compactMap(\.app).contains(member), "a new install inherited a discarded folder pin")
+}
+
+func testExpiredEarlierPosition(_ root: URL, inFolder: Bool, staggered: Bool) throws {
+    let fixture = try Fixture(root: root, name: "replacement-gap-\(inFolder)-\(staggered)")
+    var store = try fixture.seedLayout()
+    let first = fixture.originalLayout[0].app!
+    let second = fixture.originalLayout[2].app!
+    if inFolder {
+        let members = [first, second].map { path in store.apps.first { $0.url.path == path }! }
+        store.folders[0].apps.insert(contentsOf: members, at: 0)
+        store.folders[0].pinnedAppPaths = [second]
+        store.apps = []
+        store.items = [.folder(store.folders[0])]
+    } else {
+        store.items.swapAt(1, 2) // [A, B, folder]
+    }
+    store.saveAllOrder()
+    for path in [first, second] { try fixture.fileManager.removeItem(atPath: path) }
+    store.rescan()
+    try finishScan(store)
+    let deadline = staggered ? Date.distantPast : Date().addingTimeInterval(1)
+    try setReplacementDeadline(deadline, in: fixture, paths: staggered ? [first] : [first, second])
+    store = fixture.store(restarting: true)
+    store.performInitialScanIfNeeded()
+    try finishScan(store)
+    if staggered {
+        let pending = ApplicationDiscoveryIndex.load(from: fixture.discoveryDefaults).pendingReplacements
+        try expect(pending.count == 1 && pending.values.first?.position == 0,
+                   "expiry left a stale gap in the persisted position")
+        store = fixture.store(restarting: true)
+    }
+    try fixture.createApp(URL(fileURLWithPath: second))
+    if staggered {
+        store.performInitialScanIfNeeded()
+        try finishScan(store)
+    } else {
+        try waitForScheduledScan(store, after: store.reconciliationStartCount)
+    }
+    let rows = try savedLayout(store)
+    if inFolder {
+        try expect(rows.flatMap(\.folderApps) == [second] + fixture.originalLayout[1].folderApps &&
+                   rows.flatMap(\.pins) == [second] && rows.compactMap(\.app).isEmpty,
+                   "the expired member shifted the returning folder member or its pin")
+    } else {
+        try expect(rows.compactMap(\.app) == [second] && rows.first?.app == second &&
+                   rows.dropFirst().first?.folderID == fixture.originalLayout[1].folderID,
+                   "the expired app moved the returning app behind the folder")
+    }
+}
+
+func testReplacementWithNewApp(_ root: URL, full: Bool) throws {
+    let fixture = try Fixture(root: root, name: "replacement-capacity-\(full)")
+    let store = try fixture.seedLayout()
+    store.itemsPerPage = full ? 3 : 6
+    let first = fixture.originalLayout[0].app!
+    try fixture.fileManager.removeItem(atPath: first)
+    try fixture.createApp(fixture.source.appendingPathComponent("New.app"))
+    store.rescan()
+    try finishScan(store)
+    let during = try savedLayout(store)
+    try expect(during.count == 3 && during.first?.app?.hasSuffix("/New.app") == true,
+               "new app did not consume the old slot")
+    try fixture.createApp(URL(fileURLWithPath: first))
+    store.rescan()
+    try finishScan(store)
+    let after = try savedLayout(store)
+    let apps = after.compactMap(\.app)
+    try expect(apps.count == 3 && Set(apps).count == 3, "return duplicated or lost an app")
+    if full {
+        try expect(Array(after.prefix(3)) == during && after[3].app == first && after[3].page == 1,
+                   "a full page was displaced to restore a replacement")
+    } else {
+        try expect(after.first?.app == first && after[1].app == during.first?.app &&
+                   after[2].folderID == fixture.originalLayout[1].folderID && after.last?.page == 0,
+                   "available capacity on the last page was ignored")
+    }
+}
+
+func testOverlappingBundleUpdates(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "overlapping-updates")
+    let store = try fixture.seedLayout()
+    let first = fixture.source.appendingPathComponent("Visible.app")
+    let last = fixture.restricted.appendingPathComponent("SavedTop.app")
+    // The folder between these two apps must stay between them, even if
+    // one app returns in the same scan that the other disappears.
+    try fixture.fileManager.removeItem(at: last)
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    try fixture.fileManager.removeItem(at: first)
+    try fixture.createApp(last)
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    try fixture.createApp(first)
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    let recovered = try savedLayout(store)
+    try expect(recovered == fixture.originalLayout, "overlapping updates swapped grid items")
+}
+
+func testEditsDuringReplacement(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "edit-during-update")
+    let store = try fixture.seedLayout()
+    let member = fixture.restricted.appendingPathComponent("SavedFolder.app")
+    let top = fixture.source.appendingPathComponent("Visible.app")
+    store.openFolder = store.folders.first
+    for url in [top, member] { try fixture.fileManager.removeItem(at: url) }
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    try expect(store.openFolder?.apps.isEmpty == true && store.openFolder?.pinnedAppPaths.isEmpty == true,
+               "open folder retained a deleted member or pin")
+    store.folders[0].name = "Edited"
+    store.items.swapAt(0, 1)
+    store.saveAllOrder()
+    for url in [top, member] { try fixture.createApp(url) }
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    let after = try savedLayout(store)
+    try expect(after.count == 3 && after[0].app == fixture.originalLayout[0].app &&
+               after[1].app == fixture.originalLayout[2].app && after[2].folderName == "Edited" &&
+               after[2].folderApps == fixture.originalLayout[1].folderApps &&
+               after[2].pins == fixture.originalLayout[1].pins, "restoring an app overwrote newer layout edits")
+}
+
+func testExpiredReplacementOnRestart(_ root: URL) throws {
+    let fixture = try Fixture(root: root, name: "expired-replacement")
+    let store = try fixture.seedLayout()
+    let member = fixture.restricted.appendingPathComponent("SavedFolder.app")
+    try fixture.fileManager.removeItem(at: member)
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    try setReplacementDeadline(.distantPast, in: fixture, paths: [fixture.originalLayout[1].folderApps[0]])
+    try fixture.createApp(member)
+    let restarted = fixture.store(restarting: true)
+    restarted.performInitialScanIfNeeded()
+    try finishScan(restarted)
+    let rows = try savedLayout(restarted)
+    try expect(rows.flatMap(\.folderApps).isEmpty && rows.flatMap(\.pins).isEmpty &&
+               rows.compactMap(\.app).last == fixture.originalLayout[1].folderApps.first,
+               "a later reinstall inherited a stale folder or pin")
+}
+
+func testRemovalDuringReplacement(_ root: URL, removeSource: Bool) throws {
+    let fixture = try Fixture(root: root, name: "explicit-removal-\(removeSource)", customSource: removeSource)
+    let store = try fixture.seedLayout()
+    let path = fixture.originalLayout[0].app!
+    try fixture.fileManager.removeItem(atPath: path)
+    if !removeSource {
+        try fixture.fileManager.removeItem(atPath: fixture.originalLayout[1].folderApps[0])
+    }
+    store.fileSystemEventRescan()
+    try finishScan(store)
+    try expect(store.applicationRemovalCheck != nil, "control scan did not start a removal check")
+    if removeSource {
+        store.removeCustomAppSource(path: fixture.source.path)
+        store.sourceConfigurationDidChange()
+    } else {
+        store.pendingExternalUninstallTargets.insert(path)
+        store.reconcileApplicationsOnWindowShow()
+    }
+    try finishScan(store)
+    let rows = try savedLayout(store)
+    try expect(!persistedApplicationPaths(rows).contains(path), "explicit removal left a pending replacement")
+    if removeSource {
+        try expect(store.applicationRemovalCheck == nil, "source removal left a removal check running")
+    } else {
+        let folder = rows.first { $0.kind == "folder" }
+        try expect(folder?.folderApps.isEmpty == true && folder?.pins.isEmpty == true &&
+                   store.applicationRemovalCheck != nil, "unrelated replacement was visible or discarded")
+        try fixture.createApp(fixture.restricted.appendingPathComponent("SavedFolder.app"))
+        store.fileSystemEventRescan()
+        try finishScan(store)
+        let recovered = try savedLayout(store).first { $0.kind == "folder" }
+        try expect(recovered?.folderApps == fixture.originalLayout[1].folderApps &&
+                   recovered?.pins == fixture.originalLayout[1].pins,
+                   "uninstalling one app discarded a different app being updated")
+    }
+}
+
+#endif
 
 func testUnavailableCustomRoot(_ root: URL) throws {
     let fixture = try Fixture(root: root, name: "unavailable-root", customSource: true)
@@ -1660,13 +2026,13 @@ func testSupersededScanKeepsReasons(_ root: URL) throws {
     defer { fixture.restorePermissions() }
     let store = try fixture.seedLayout()
     // The external uninstaller flow sets this before the window returns.
-    store.needsReconciliationAfterExternalUninstall = true
+    store.pendingExternalUninstallTargets.insert(fixture.originalLayout[0].app!)
     store.presentWindowForTesting()
     try expect(store.applicationReconciliationInProgress, "returning from an uninstaller did not start a scan")
     // The scan's main-queue result cannot apply before this synchronous change.
     store.sourceConfigurationDidChange()
     try finishScan(store)
-    try expect(!store.needsReconciliationAfterExternalUninstall,
+    try expect(store.pendingExternalUninstallTargets.isEmpty,
                "the rerun of a superseded scan dropped its uninstaller check")
     let starts = store.reconciliationStartCount
     store.presentWindowForTesting()
@@ -1769,7 +2135,7 @@ func waitForScheduledScan(_ store: ProbeStore, after starts: Int) throws {
     while store.reconciliationStartCount == starts && Date() < deadline {
         _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
     }
-    try expect(store.reconciliationStartCount > starts, "the volume event did not start a scan")
+    try expect(store.reconciliationStartCount > starts, "the scheduled scan did not start")
     try finishScan(store)
 }
 
@@ -2373,6 +2739,30 @@ let tests: [(String, (URL) throws -> Void)] = [
     ("imported hidden apps update search", testImportedHiddenAppsUpdateSearch),
     ("renamed hidden app is found by its new name", testRenamedHiddenAppSearchesByNewName)
 ]
+#if BUNDLE_REPLACEMENTS
+let replacementTests: [(String, (URL) throws -> Void)] = [
+    ("bundle replacement preserves top-level positions, folder membership and pins", { try testBundleReplacement($0, restart: false) }),
+    ("bundle replacement survives restart without extending the deadline", { try testBundleReplacement($0, restart: true) }),
+    ("automatic removal check recovers returned apps and clears real deletions", testScheduledRemovalCheck),
+    ("a scan spanning expiry leaves placement for the scheduled check", testScanSpanningReplacementDeadline),
+    ("unreadable directories preserve pending positions and pins", testUnreadablePendingReplacement),
+    ("expired placements are discarded even during access loss", { try testDiscardPendingReplacement($0, parentDeleted: false) }),
+    ("deleting a parent directory cancels its pending placements", { try testDiscardPendingReplacement($0, parentDeleted: true) }),
+    ("expiry rebases a returning grid app", { try testExpiredEarlierPosition($0, inFolder: false, staggered: false) }),
+    ("expiry rebases a pending grid app across restart", { try testExpiredEarlierPosition($0, inFolder: false, staggered: true) }),
+    ("expiry rebases a returning folder member", { try testExpiredEarlierPosition($0, inFolder: true, staggered: false) }),
+    ("expiry rebases a pending folder member across restart", { try testExpiredEarlierPosition($0, inFolder: true, staggered: true) }),
+    ("restoration uses unallocated space on the last page", { try testReplacementWithNewApp($0, full: false) }),
+    ("restoration preserves a full page", { try testReplacementWithNewApp($0, full: true) }),
+    ("overlapping updates restore the original ordering", testOverlappingBundleUpdates),
+    ("background placement preserves newer layout edits", testEditsDuringReplacement),
+    ("a reinstall after expiry is treated as new on restart", testExpiredReplacementOnRestart),
+    ("source removal supersedes pending bundle replacement", { try testRemovalDuringReplacement($0, removeSource: true) }),
+    ("external uninstall supersedes pending bundle replacement", { try testRemovalDuringReplacement($0, removeSource: false) }),
+]
+#else
+let replacementTests: [(String, (URL) throws -> Void)] = []
+#endif
 #if NATIVE_IMPORT_PIPELINE
 let nativeImportTests: [(String, (URL) throws -> Void)] = [
     ("native import resolves duplicates and retains folders across rescans", testNativeImportSourceResolution),
@@ -2393,7 +2783,7 @@ let nativeImportTests: [(String, (URL) throws -> Void)] = []
 #endif
 var failures = 0
 var skipped = 0
-let allTests = tests + nativeImportTests
+let allTests = tests + replacementTests + nativeImportTests
 for (name, test) in allTests {
     do {
         try test(root)

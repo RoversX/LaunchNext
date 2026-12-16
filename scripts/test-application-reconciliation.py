@@ -79,7 +79,12 @@ DECLARATIONS = [
 # version's own methods; missing dependencies still cause a compiler error
 # instead of being silently replaced with test logic.
 VERSIONED_DECLARATIONS = [
+    "    func refresh(",
     "    private var applicationLayoutPathOrder:",
+    "    private func scheduleApplicationRemovalCheck(",
+    "    private func discardPendingReplacements(",
+    "    private func rememberReplacements(",
+    "    private func restoreReplacements(",
     "    private func canonicalApplicationPath(",
     "    private func isApplicationPathUnavailable(",
     "    private func isApplicationPathInaccessible(",
@@ -299,6 +304,8 @@ def run_tests(directory: Path, app_store: Path, lifecycle_root: Path = REPOSITOR
         "-module-cache-path", str(directory / "module-cache"),
         str(main), "-o", str(executable),
     ]
+    if "var pendingReplacements:" in discovery_source and "    private func rememberReplacements(" in source:
+        command.extend(["-D", "BUNDLE_REPLACEMENTS"])
     if native_import:
         command.extend(["-D", "NATIVE_IMPORT_PIPELINE",
                         str(REPOSITORY / "LaunchNext/NativeLaunchpadImporter.swift"),
