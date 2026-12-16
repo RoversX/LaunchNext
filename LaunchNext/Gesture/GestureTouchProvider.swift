@@ -1,11 +1,6 @@
 import Foundation
 import CoreGraphics
 
-struct GestureTouchSample: Sendable {
-    let id: Int32
-    let point: CGPoint
-}
-
 struct GestureTouchFrame: Sendable {
     let deviceID: String
     let samples: [GestureTouchSample]

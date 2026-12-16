@@ -1,5 +1,12 @@
 import Foundation
 
+enum GestureDeviceSelectionMode: String, CaseIterable, Codable, Identifiable {
+    case automatic
+    case selected
+
+    var id: String { rawValue }
+}
+
 struct GestureConfiguration: Equatable {
     var isEnabled: Bool
     var closeOnPinchOutEnabled: Bool = false
@@ -17,7 +24,7 @@ struct GestureConfiguration: Equatable {
     var minimumCloseLeadingGap: Double = 0.06
     var maximumCloseSupportingSpread: Double = 0.22
     var requiredConsecutiveMatches: Int = 2
-    var cooldownDuration: TimeInterval = 0.85
+    var cooldownDuration: TimeInterval = 0.3
     var maximumCentroidDriftRatio: Double = 0.55
     var minimumBaselineScale: Double = 0.10
     var tapMaxDuration: TimeInterval = 0.20

@@ -1,6 +1,11 @@
 import Foundation
 import CoreGraphics
 
+struct GestureTouchSample: Sendable {
+    let id: Int32
+    let point: CGPoint
+}
+
 enum GestureTriggerAction {
     case open
     case close
@@ -14,6 +19,7 @@ struct GestureStateMachine {
         let startedAt: TimeInterval
         var maxFingerMovement: Double
         var maxScaleDeviation: Double
+        var beganDuringCooldown = false
     }
 
     private enum State {
@@ -29,7 +35,7 @@ struct GestureStateMachine {
             tapMetrics: TapMetrics
         )
         case triggered
-        case cooldown(until: TimeInterval)
+        case cooldown(until: TimeInterval, heldIDs: Set<Int32> = [])
     }
 
     private var state: State = .idle
@@ -50,7 +56,20 @@ struct GestureStateMachine {
         let touches = normalized(samples)
 
         switch state {
-        case .idle:
+        case .idle, .cooldown:
+            var heldIDs: Set<Int32> = []
+            if case let .cooldown(until, previousIDs) = state {
+                if time < until {
+                    if configuration.tapEnabled && touches.count == configuration.requiredFingerCount {
+                        state = .cooldown(until: until, heldIDs: Set(touches.map(\.id)))
+                    } else if !previousIDs.isEmpty {
+                        state = .cooldown(until: until)
+                    }
+                    return nil
+                }
+                state = .idle
+                heldIDs = previousIDs
+            }
             guard touches.count == configuration.requiredFingerCount else { return nil }
             let ids = Set(touches.map(\.id))
             let scale = scale(for: touches)
@@ -65,7 +84,8 @@ struct GestureStateMachine {
                     baselineScale: scale,
                     startedAt: time,
                     maxFingerMovement: 0,
-                    maxScaleDeviation: 0
+                    maxScaleDeviation: 0,
+                    beganDuringCooldown: ids == heldIDs
                 )
             )
             debugLog("arming started scale=\(String(format: "%.3f", scale)) ids=\(ids.sorted().map(String.init).joined(separator: ","))")
@@ -117,10 +137,11 @@ struct GestureStateMachine {
             let updatedCentroids = appended(centroids, value: centroid(for: touches))
             let updatedTapMetrics = updatedTapMetrics(from: tapMetrics, touches: touches)
 
-            guard time - startedAt >= configuration.stableContactDuration else {
+            let baselineStartedAt = scales.isEmpty ? time : startedAt
+            guard time - baselineStartedAt >= configuration.stableContactDuration else {
                 state = .arming(
                     ids: ids,
-                    startedAt: startedAt,
+                    startedAt: baselineStartedAt,
                     scales: updatedScales,
                     centroids: updatedCentroids,
                     tapMetrics: updatedTapMetrics
@@ -131,7 +152,10 @@ struct GestureStateMachine {
             let baselineWindow = max(1, min(updatedScales.count, 2))
             let baselineScale = median(Array(updatedScales.prefix(baselineWindow)))
             guard baselineScale >= configuration.minimumBaselineScale else {
-                state = .idle
+                // Retry only the pinch baseline. These are still the same
+                // contacts, so their tap duration and cooldown flag must survive.
+                state = .arming(ids: ids, startedAt: time, scales: [], centroids: [],
+                                tapMetrics: updatedTapMetrics)
                 return nil
             }
 
@@ -249,14 +273,6 @@ struct GestureStateMachine {
                 state = .cooldown(until: time + configuration.cooldownDuration)
             }
             return nil
-
-        case let .cooldown(until):
-            guard time >= until else { return nil }
-            state = .idle
-            if touches.isEmpty {
-                return nil
-            }
-            return consume(samples: touches, at: time)
         }
     }
 
@@ -312,7 +328,9 @@ struct GestureStateMachine {
     }
 
     private func tapAction(for metrics: TapMetrics, endedAt time: TimeInterval) -> GestureTriggerAction? {
-        guard configuration.tapEnabled else { return nil }
+        // A pinch can start from fingers already in place, but the end of a
+        // longer hold must not become a fresh tap when the cooldown expires.
+        guard configuration.tapEnabled, !metrics.beganDuringCooldown else { return nil }
         let duration = time - metrics.startedAt
         guard duration <= configuration.tapMaxDuration else {
             debugLog("tap rejected reason=duration duration=\(String(format: "%.3f", duration)) limit=\(String(format: "%.3f", configuration.tapMaxDuration)) movement=\(String(format: "%.3f", metrics.maxFingerMovement)) scaleDeviation=\(String(format: "%.3f", metrics.maxScaleDeviation))")

@@ -16,6 +16,8 @@
 		B10000622F70000100ABCDEF /* HotCornerTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000612F70000100ABCDEF /* HotCornerTracker.swift */; };
 		B10000722F70000100ABCDEF /* EngineMigrationReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000712F70000100ABCDEF /* EngineMigrationReminder.swift */; };
 		B10000822F70000100ABCDEF /* LaunchNextCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000812F70000100ABCDEF /* LaunchNextCLI.swift */; };
+		B10000922F70000100ABCDEF /* GestureConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000912F70000100ABCDEF /* GestureConfiguration.swift */; };
+		B10000942F70000100ABCDEF /* GestureStateMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000932F70000100ABCDEF /* GestureStateMachine.swift */; };
 		C200000D2F70000100ABCDEF /* libLaunchNextContextMenuCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = C20000012F70000100ABCDEF /* libLaunchNextContextMenuCore.a */; };
 		C200000E2F70000100ABCDEF /* libLaunchNextContextMenuCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = C20000012F70000100ABCDEF /* libLaunchNextContextMenuCore.a */; };
 		D300000D2F70000100ABCDEF /* libLaunchNextWallpaperCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D30000012F70000100ABCDEF /* libLaunchNextWallpaperCore.a */; };
@@ -80,6 +82,8 @@
 		B10000612F70000100ABCDEF /* HotCornerTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HotCornerTracker.swift; path = LaunchNext/HotCornerTracker.swift; sourceTree = SOURCE_ROOT; };
 		B10000712F70000100ABCDEF /* EngineMigrationReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EngineMigrationReminder.swift; path = LaunchNext/EngineMigrationReminder.swift; sourceTree = SOURCE_ROOT; };
 		B10000812F70000100ABCDEF /* LaunchNextCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LaunchNextCLI.swift; path = LaunchNext/LaunchNextCLI.swift; sourceTree = SOURCE_ROOT; };
+		B10000912F70000100ABCDEF /* GestureConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = GestureConfiguration.swift; path = LaunchNext/Gesture/GestureConfiguration.swift; sourceTree = SOURCE_ROOT; };
+		B10000932F70000100ABCDEF /* GestureStateMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = GestureStateMachine.swift; path = LaunchNext/Gesture/GestureStateMachine.swift; sourceTree = SOURCE_ROOT; };
 		C20000012F70000100ABCDEF /* libLaunchNextContextMenuCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libLaunchNextContextMenuCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		D30000012F70000100ABCDEF /* libLaunchNextWallpaperCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libLaunchNextWallpaperCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -187,6 +191,8 @@
 				B10000612F70000100ABCDEF /* HotCornerTracker.swift */,
 				B10000712F70000100ABCDEF /* EngineMigrationReminder.swift */,
 				B10000812F70000100ABCDEF /* LaunchNextCLI.swift */,
+				B10000912F70000100ABCDEF /* GestureConfiguration.swift */,
+				B10000932F70000100ABCDEF /* GestureStateMachine.swift */,
 			);
 			name = "Recovered References";
 			sourceTree = "<group>";
@@ -416,6 +422,8 @@
 				B10000622F70000100ABCDEF /* HotCornerTracker.swift in Sources */,
 				B10000722F70000100ABCDEF /* EngineMigrationReminder.swift in Sources */,
 				B10000822F70000100ABCDEF /* LaunchNextCLI.swift in Sources */,
+				B10000922F70000100ABCDEF /* GestureConfiguration.swift in Sources */,
+				B10000942F70000100ABCDEF /* GestureStateMachine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
