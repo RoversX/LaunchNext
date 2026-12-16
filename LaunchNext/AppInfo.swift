@@ -3,6 +3,10 @@ import AppKit
 import CoreServices
 
 struct AppInfo: Identifiable, Equatable, Hashable {
+    nonisolated static func isApplicationPackage(at url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path) && NSWorkspace.shared.isFilePackage(atPath: url.path)
+    }
+
     let name: String
     let icon: NSImage
     let url: URL

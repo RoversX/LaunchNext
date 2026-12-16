@@ -3,12 +3,100 @@ import AppKit
 import SwiftData
 import SQLite3
 
+/// A legacy layout names apps by bundle ID (or just a title in older entries).
+/// Resolve against the same sources as the subsequent layout reconciliation.
+nonisolated struct NativeLaunchpadAppIndex: Sendable {
+    private struct Candidate: Hashable, Sendable {
+        let url: URL
+        let identifier: String?
+    }
+
+    private var byIdentifier: [String: [Candidate]] = [:]
+    private var byName: [String: Set<Candidate>] = [:]
+    let discoveryIndex: ApplicationDiscoveryIndex
+    private let layoutPathsByTarget: [String: String]
+
+    init(sourcePaths: [String], customSourcePaths: Set<String>,
+         savedPathOrder: [String], previousIndex: ApplicationDiscoveryIndex, hiddenPaths: Set<String> = []) {
+        let snapshot = ApplicationDiscoveryScanner.scan(
+            sourcePaths: sourcePaths, customSourcePaths: customSourcePaths,
+            savedPaths: Set(savedPathOrder.map(ApplicationPath.standardized)), previousIndex: previousIndex,
+            isValidApplication: AppInfo.isApplicationPackage
+        )
+        discoveryIndex = snapshot.index
+        let layoutPaths = snapshot.layoutPathsByTarget(savedPathOrder: savedPathOrder)
+        layoutPathsByTarget = layoutPaths
+        let sources = sourcePaths.map(ApplicationPath.standardized)
+        // Rank the entry the user installed (e.g. /Applications/Safari.app), even
+        // when its bundle metadata lives elsewhere. A target can have several origins.
+        let ranked = snapshot.applicationURLs.compactMap { url -> (url: URL, source: Int, depth: Int)? in
+            guard !hiddenPaths.contains(layoutPaths[url.path] ?? url.path) else { return nil }
+            let origins = snapshot.legacyOriginsByTarget[url.path] ?? snapshot.index.originsByTarget[url.path] ?? []
+            let ranks = origins.compactMap { origin -> (Int, Int)? in
+                guard let source = sources.firstIndex(of: origin.sourcePath) else { return nil }
+                let root = origin.sourceRootPath ?? origin.sourcePath
+                let depth = URL(fileURLWithPath: origin.entryPath).pathComponents.count
+                    - URL(fileURLWithPath: root).pathComponents.count
+                return (source, depth)
+            }
+            guard let best = ranks.min(by: <) else { return nil }
+            return (url, best.0, best.1)
+        }.sorted { ($0.source, $0.depth, $0.url.path) < ($1.source, $1.depth, $1.url.path) }
+
+        for (url, _, _) in ranked {
+            guard let bundle = Bundle(url: url) else { continue }
+            let candidate = Candidate(url: url, identifier: bundle.bundleIdentifier?.lowercased())
+            if let id = candidate.identifier, !id.isEmpty {
+                byIdentifier[id, default: []].append(candidate)
+            }
+            let names = [
+                bundle.infoDictionary?["CFBundleName"] as? String,
+                bundle.infoDictionary?["CFBundleDisplayName"] as? String,
+                bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
+                bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+                url.deletingPathExtension().lastPathComponent
+            ]
+            for case let name? in names {
+                let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty { byName[key, default: []].insert(candidate) }
+            }
+        }
+    }
+
+    func layoutPath(for target: URL) -> String {
+        layoutPathsByTarget[target.path] ?? target.path
+    }
+
+    func url(bundleID: String, title: String) -> URL? {
+        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !id.isEmpty { return byIdentifier[id]?.first(where: isCurrent)?.url }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let candidates = byName[name], candidates.count == 1,
+              let candidate = candidates.first, isCurrent(candidate) else { return nil }
+        return candidate.url
+    }
+
+    private func isCurrent(_ candidate: Candidate) -> Bool {
+        // Bundle(url:) can reuse metadata from before an app was replaced.
+        // Check the saved link and read the on-disk bundle identity again.
+        let url = candidate.url
+        let path = layoutPath(for: url)
+        guard AppInfo.isApplicationPackage(at: url),
+              URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path == url.path,
+              let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any] else { return false }
+        return (info["CFBundleIdentifier"] as? String)?.lowercased() == candidate.identifier
+    }
+}
+
 /// 直接从 macOS 原生 Launchpad 数据库导入布局
 class NativeLaunchpadImporter {
     private let modelContext: ModelContext
 
-    init(modelContext: ModelContext) {
+    private let applications: NativeLaunchpadAppIndex
+
+    init(modelContext: ModelContext, applications: NativeLaunchpadAppIndex) {
         self.modelContext = modelContext
+        self.applications = applications
     }
 
     static func nativeLaunchpadDatabasePath() throws -> String {
@@ -152,9 +240,6 @@ class NativeLaunchpadImporter {
         }
         defer { sqlite3_close(db) }
 
-        // 打印数据库里有哪些表，便于兼容不同 macOS 版本
-        logAllTables(in: db)
-
         // 快速自检：检查我们依赖的三张表是否存在
         let hasLegacySchema =
             tableExists(in: db, name: "apps") &&
@@ -181,21 +266,6 @@ class NativeLaunchpadImporter {
     }
 
     // MARK: - 数据库结构探测
-    private func logAllTables(in db: OpaquePointer?) {
-        let query = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK {
-            var names: [String] = []
-            defer { sqlite3_finalize(stmt) }
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                if let cName = sqlite3_column_text(stmt, 0) {
-                    names.append(String(cString: cName))
-                }
-            }
-            print("🧩 Tables in native DB: \(names.joined(separator: ", "))")
-        }
-    }
-
     private func tableExists(in db: OpaquePointer?, name: String) -> Bool {
         let query = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?;"
         var stmt: OpaquePointer?
@@ -233,10 +303,6 @@ class NativeLaunchpadImporter {
             let bundleId = sqlite3_column_text(stmt, 2) != nil
                 ? String(cString: sqlite3_column_text(stmt, 2))
                 : ""
-
-            if bundleId == "com.apple.Maps" || bundleId == "com.apple.Music" {
-                print("[Importer][Debug] bundleId=\(bundleId) title=\(title)")
-            }
 
             apps[itemId] = LaunchpadDBApp(
                 itemId: itemId,
@@ -318,76 +384,58 @@ class NativeLaunchpadImporter {
             .filter { $0.type == 3 && $0.parentId == 1 }
             .sorted { $0.ordering < $1.ordering }
 
-        #if DEBUG
-        print("🧭 顶层容器顺序: \(topContainers.map{ $0.rowId }.joined(separator: ", "))")
-        #endif
-
-        // 清空现有数据
-        try clearExistingData()
-        print("🗑 Clearing existing layout data")
+        var entries: [PageEntryData] = []
 
         var convertedApps = 0
         var convertedFolders = 0
         var failedApps: [String] = []
 
+        // A bundle ID and a title-only record can refer to the same app.
+        // Consume paths in layout order, including members of earlier folders.
+        var claimedPaths = Set<String>()
+        func takePath(for item: LaunchpadDBItem) -> String? {
+            guard let app = launchpadData.apps[item.rowId],
+                  let url = applications.url(bundleID: app.bundleId, title: app.title) else {
+                failedApps.append(launchpadData.apps[item.rowId]?.title ?? item.rowId)
+                return nil
+            }
+            let path = applications.layoutPath(for: url)
+            guard claimedPaths.insert(path).inserted else {
+                failedApps.append(app.title)
+                return nil
+            }
+            return path
+        }
+
         // 2) 逐个顶层容器构建页面
         for (pageIndex, container) in topContainers.enumerated() {
             let containerId = Int(container.rowId) ?? 0
-            let direct = (childrenByParent[containerId] ?? [])
-            let directApps = direct.filter { $0.type == 4 }
-            let folderPages = direct.filter { $0.type == 2 }
-
-            // 本页最大位置 = 两类条目的 ordering 最大值
-            let maxPos = max(directApps.map{ $0.ordering }.max() ?? -1,
-                             folderPages.map{ $0.ordering }.max() ?? -1)
-
-            print("📄 Page #\(pageIndex + 1): apps=\(directApps.count), folderPages=\(folderPages.count), maxPos=\(maxPos)")
-
+            let direct = (childrenByParent[containerId] ?? []).filter { $0.type == 4 || $0.type == 2 }
             var occupied = Set<Int>()
-
-            // 2.1) 放置直接应用
-            for appItem in directApps {
-                if let app = launchpadData.apps[appItem.rowId],
-                   let appInfo = findLocalApp(bundleId: app.bundleId, title: app.title) {
-                    try saveAppToPosition(appInfo: appInfo, pageIndex: pageIndex, position: appItem.ordering)
-                    occupied.insert(appItem.ordering)
-                    convertedApps += 1
-                } else {
-                    try saveEmptySlot(pageIndex: pageIndex, position: appItem.ordering)
-                    occupied.insert(appItem.ordering)
-                    failedApps.append(launchpadData.apps[appItem.rowId]?.title ?? appItem.rowId)
+            for page in direct {
+                occupied.insert(page.ordering)
+                if page.type == 4 {
+                    if let path = takePath(for: page) {
+                        entries.append(appEntry(path: path, pageIndex: pageIndex, position: page.ordering))
+                        convertedApps += 1
+                    } else {
+                        entries.append(emptyEntry(pageIndex: pageIndex, position: page.ordering))
+                    }
+                    continue
                 }
-            }
 
-            // 2.2) 放置文件夹（由子页 type=2 表示）
-            for page in folderPages {
                 let folderNameRaw = (launchpadData.groups[page.rowId]?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let pageId = Int(page.rowId) ?? 0
                 let slotContainers = (childrenByParent[pageId] ?? []).filter { $0.type == 3 }
-                var folderAppInfos: [AppInfo] = []
-                for sc in slotContainers {
-                    let scId = Int(sc.rowId) ?? 0
-                    for child in (childrenByParent[scId] ?? []) where child.type == 4 {
-                        if let app = launchpadData.apps[child.rowId],
-                           let info = findLocalApp(bundleId: app.bundleId, title: app.title) {
-                            folderAppInfos.append(info)
-                        }
-                    }
+                let members = slotContainers.flatMap { slot in
+                    (childrenByParent[Int(slot.rowId) ?? 0] ?? []).filter { $0.type == 4 }
                 }
-
+                let paths = members.compactMap(takePath)
                 let finalName: String
                 if isPlaceholderFolderTitle(folderNameRaw) {
-                    // 用 DB 内的应用标题生成
-                    var names: [String] = []
-                    for sc in slotContainers {
-                        let scId = Int(sc.rowId) ?? 0
-                        for child in (childrenByParent[scId] ?? []) where child.type == 4 {
-                            if let app = launchpadData.apps[child.rowId] {
-                                let t = app.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !t.isEmpty { names.append(t) }
-                            }
-                        }
-                    }
+                    let names = members.compactMap { launchpadData.apps[$0.rowId]?.title }
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
                     let top = Array(names.prefix(3))
                     if top.isEmpty { finalName = "Untitled" }
                     else if top.count == 1 { finalName = top[0] }
@@ -397,25 +445,33 @@ class NativeLaunchpadImporter {
                     finalName = folderNameRaw
                 }
 
-                try saveFolderToPosition(name: finalName, apps: folderAppInfos, pageIndex: pageIndex, position: page.ordering)
-                occupied.insert(page.ordering)
+                entries.append(folderEntry(name: finalName, appPaths: paths, pageIndex: pageIndex, position: page.ordering))
                 convertedFolders += 1
             }
 
             // 2.3) 补齐空位
-            if maxPos >= 0 {
+            if let maxPos = direct.last?.ordering, maxPos >= 0 {
                 for pos in 0...maxPos where !occupied.contains(pos) {
-                    try saveEmptySlot(pageIndex: pageIndex, position: pos)
+                    entries.append(emptyEntry(pageIndex: pageIndex, position: pos))
                 }
             }
         }
 
-        try modelContext.save()
+        guard !entries.isEmpty else {
+            throw ImportError.conversionError("No recognizable layout entries were found in this database.")
+        }
+        guard entries.contains(where: { $0.appPath != nil || !$0.appPaths.isEmpty }) else {
+            throw ImportError.conversionError("None of the apps in this layout could be matched in your configured sources.")
+        }
+        try modelContext.transaction {
+            try clearExistingData()
+            for entry in entries { modelContext.insert(entry) }
+        }
         print("💾 Save completed")
 
         let result = ImportResult(convertedApps: convertedApps, convertedFolders: convertedFolders, failedApps: failedApps)
         print("✅ Import finished: \(convertedApps) apps, \(convertedFolders) folders")
-        if !failedApps.isEmpty { print("⚠️ \(failedApps.count) apps not found: \(failedApps.prefix(5).joined(separator: ", "))") }
+        if !failedApps.isEmpty { print("⚠️ \(failedApps.count) apps not found") }
         return result
     }
 
@@ -460,10 +516,6 @@ class NativeLaunchpadImporter {
             if lhs.rootIndex == rhs.rootIndex { return lhs.container.ordering < rhs.container.ordering }
             return lhs.rootIndex < rhs.rootIndex
         }
-        #if DEBUG
-        let tcIds = topContainers.map { $0.container.rowId }
-        print("🧭 顶层容器顺序: \(tcIds.joined(separator: ", "))")
-        #endif
 
         // 计算页面顺序：每个 topContainer 下的 pages(type=2) 依次追加
         var orderedPages: [LaunchpadDBItem] = []
@@ -472,10 +524,6 @@ class NativeLaunchpadImporter {
             let pagesUnder = (childrenByParent[parentId] ?? []).filter { $0.type == 2 }
             orderedPages.append(contentsOf: pagesUnder)
         }
-        #if DEBUG
-        let pageIds = orderedPages.map { $0.rowId }
-        print("🧭 页面顺序: \(pageIds.joined(separator: ", "))")
-        #endif
 
         // 槽位（每页的直接子项 type=3）
         var pages: [LaunchpadPage] = []
@@ -502,59 +550,8 @@ class NativeLaunchpadImporter {
     }
 
     private func findLocalApp(bundleId: String, title: String) -> AppInfo? {
-        // 优先使用 NSWorkspace 查找
-        if let appPath = NSWorkspace.shared.absolutePathForApplication(withBundleIdentifier: bundleId) {
-            return AppInfo.from(url: URL(fileURLWithPath: appPath),
-                                preferredName: title,
-                                loadIcon: PerformanceMode.current == .full)
-        }
-
-        // 备用方案：在常见路径中搜索
-        let searchPaths = [
-            "/Applications",
-            "/System/Applications",
-            "/System/Applications/Utilities",
-            "/Applications/Utilities"
-        ]
-
-        for searchPath in searchPaths {
-            if let app = searchAppInDirectory(searchPath, bundleId: bundleId, title: title) {
-                return app
-            }
-        }
-
-        return nil
-    }
-
-    private func searchAppInDirectory(_ path: String, bundleId: String, title: String) -> AppInfo? {
-        let fileManager = FileManager.default
-        guard let enumerator = fileManager.enumerator(at: URL(fileURLWithPath: path),
-                                                      includingPropertiesForKeys: nil,
-                                                      options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else {
-            return nil
-        }
-
-        for case let url as URL in enumerator {
-            if url.pathExtension == "app" {
-                if let bundle = Bundle(url: url) {
-                    // 精确匹配 bundle ID
-                    if bundle.bundleIdentifier == bundleId {
-                        return AppInfo.from(url: url,
-                                            preferredName: title,
-                                            loadIcon: PerformanceMode.current == .full)
-                    }
-                    // 备用：名称匹配
-                    if let appName = bundle.infoDictionary?["CFBundleName"] as? String,
-                       appName == title {
-                        return AppInfo.from(url: url,
-                                            preferredName: title,
-                                            loadIcon: PerformanceMode.current == .full)
-                    }
-                }
-            }
-        }
-
-        return nil
+        guard let url = applications.url(bundleID: bundleId, title: title) else { return nil }
+        return AppInfo.from(url: url, preferredName: title, loadIcon: PerformanceMode.current == .full)
     }
 
     private func findFolderApps(groupId: String, hierarchy: LaunchpadHierarchy, launchpadData: LaunchpadData) -> [AppInfo] {
@@ -629,24 +626,22 @@ class NativeLaunchpadImporter {
         }
     }
 
-    private func saveAppToPosition(appInfo: AppInfo, pageIndex: Int, position: Int) throws {
+    private func appEntry(path: String, pageIndex: Int, position: Int) -> PageEntryData {
         let slotId = "page-\(pageIndex)-pos-\(position)"
-        let entry = PageEntryData(
+        return PageEntryData(
             slotId: slotId,
             pageIndex: pageIndex,
             position: position,
             kind: "app",
-            appPath: appInfo.url.path
+            appPath: path
         )
-        modelContext.insert(entry)
     }
 
-    private func saveFolderToPosition(name: String, apps: [AppInfo], pageIndex: Int, position: Int) throws {
+    private func folderEntry(name: String, appPaths: [String], pageIndex: Int, position: Int) -> PageEntryData {
         let slotId = "page-\(pageIndex)-pos-\(position)"
         let folderId = UUID().uuidString
-        let appPaths = apps.map { $0.url.path }
 
-        let entry = PageEntryData(
+        return PageEntryData(
             slotId: slotId,
             pageIndex: pageIndex,
             position: position,
@@ -655,18 +650,16 @@ class NativeLaunchpadImporter {
             folderName: name,
             appPaths: appPaths
         )
-        modelContext.insert(entry)
     }
 
-    private func saveEmptySlot(pageIndex: Int, position: Int) throws {
+    private func emptyEntry(pageIndex: Int, position: Int) -> PageEntryData {
         let slotId = "page-\(pageIndex)-pos-\(position)"
-        let entry = PageEntryData(
+        return PageEntryData(
             slotId: slotId,
             pageIndex: pageIndex,
             position: position,
             kind: "empty"
         )
-        modelContext.insert(entry)
     }
 }
 

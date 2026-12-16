@@ -79,6 +79,7 @@ DECLARATIONS = [
 # version's own methods; missing dependencies still cause a compiler error
 # instead of being silently replaced with test logic.
 VERSIONED_DECLARATIONS = [
+    "    private var applicationLayoutPathOrder:",
     "    private func canonicalApplicationPath(",
     "    private func isApplicationPathUnavailable(",
     "    private func isApplicationPathInaccessible(",
@@ -207,6 +208,26 @@ def run_tests(directory: Path, app_store: Path, lifecycle_root: Path = REPOSITOR
     )
     declarations = DECLARATIONS + [marker for marker in VERSIONED_DECLARATIONS if marker in source]
     methods = "\n\n".join(declaration(source, marker) for marker in declarations)
+    native_import = "    private func importNativeLayout(" in source
+    if native_import:
+        # Exercise the actual import and preset entry points. Suspend only the
+        # fixture's scan-to-commit boundary to schedule competing actions deterministically.
+        pipeline = declaration(source, "    private func importNativeLayout(")
+        boundary = "        do {\n            try Task.checkCancellation()"
+        if pipeline.count(boundary) != 1:
+            raise ValueError("Expected one native import commit boundary")
+        methods += "\n    @MainActor\n" + pipeline.replace(boundary, "        await afterNativeImportScan?()\n" + boundary)
+        methods += "\n    @MainActor\n" + declaration(source, "    func importFromLegacyLaunchpadArchive(")
+        preset_methods = [
+            "    func scanApplicationsWithOrderPreservation(",
+            "    func reorderGridItem(", "    private func applyGridReorder(",
+            "    private func clampCurrentPageWithinBounds(",
+            "    func applyMacOS26PresetLayout(", "    private struct PresetAppCandidate",
+            "    private func presetCandidateAppsInCurrentOrder(", "    private func presetCandidate(",
+            "    private func matchPresetSlot(", "    private func normalizedPresetToken(",
+            "    private func shouldIncludeInPresetOtherFolder(", "    private func isAppInPresetUtilitiesFolders(",
+        ]
+        methods += "\n" + "\n".join(declaration(source, marker) for marker in preset_methods)
     performance_mode = declaration(source, "    @Published var performanceMode:").replace("@Published ", "", 1)
     methods += "\n" + performance_mode
     metadata_method = declaration(source, "    private func appInfo(from")
@@ -278,6 +299,12 @@ def run_tests(directory: Path, app_store: Path, lifecycle_root: Path = REPOSITOR
         "-module-cache-path", str(directory / "module-cache"),
         str(main), "-o", str(executable),
     ]
+    if native_import:
+        command.extend(["-D", "NATIVE_IMPORT_PIPELINE",
+                        str(REPOSITORY / "LaunchNext/NativeLaunchpadImporter.swift"),
+                        str(REPOSITORY / "LaunchNext/GridReorderPlan.swift"),
+                        str(REPOSITORY / "LaunchNext/LayoutPresetCatalog.swift"),
+                        str(REPOSITORY / "scripts/diagnostics/NativeLaunchpadImportTests.swift")])
     print(f"Compiling {len(declarations)} production declarations, discovery runtime, and two SwiftData models…", flush=True)
     compiled = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (directory / "build.log").write_text(compiled.stdout)

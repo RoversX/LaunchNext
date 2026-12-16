@@ -2488,6 +2488,7 @@ final class AppStore: ObservableObject {
     private let applicationDiscoveryDefaults = UserDefaults.standard
     private var applicationScanSnapshot: ApplicationDiscoverySnapshot?
     private var applicationReconciliationGeneration = 0
+    private var layoutReplacementRevision: UInt = 0
     private var applicationReconciliationRetryCount = 0
     private var resetLayoutAfterApplicationScan = false
 
@@ -3628,18 +3629,15 @@ final class AppStore: ObservableObject {
     // MARK: - Order Persistence
     /// An imported layout replaces the saved application identities. Ordinary
     /// window presentation must keep the discovery index and scan generation.
-    func applyImportedOrderAndFolders() {
-        invalidateApplicationDiscoveryForImportedLayout()
-        loadAllOrder()
-    }
-
-    private func invalidateApplicationDiscoveryForImportedLayout() {
+    func applyImportedOrderAndFolders(discoveryIndex: ApplicationDiscoveryIndex = ApplicationDiscoveryIndex()) {
+        layoutReplacementRevision &+= 1
         applicationReconciliationGeneration += 1
         resetLayoutAfterApplicationScan = false
         applicationScanSnapshot = nil
-        applicationDiscoveryIndex = ApplicationDiscoveryIndex()
+        applicationDiscoveryIndex = discoveryIndex
         applicationDiscoveryIndex.save(to: applicationDiscoveryDefaults)
         lastSuccessfulApplicationReconciliationAt = nil
+        loadAllOrder()
     }
 
     private func applicationSourcesDidChange() {
@@ -3785,6 +3783,7 @@ final class AppStore: ObservableObject {
         if loadPersistedOrder {
             if !hasAppliedOrderFromStore { loadAllOrder() }
         } else {
+            layoutReplacementRevision &+= 1
             applicationReconciliationGeneration += 1
             resetLayoutAfterApplicationScan = true
         }
@@ -3797,14 +3796,7 @@ final class AppStore: ObservableObject {
         requestApplicationReconciliation(reason: .explicit)
     }
 
-    /// 智能扫描应用：保持现有排序，新增应用放到最后，缺失应用移除，自动页面内补位
-    private func performApplicationReconciliation(reasons: Set<ApplicationReconciliationReason>) {
-        let sourcePaths = (systemApplicationSearchPaths + customAppSourcePaths)
-            .compactMap(normalizeApplicationPath)
-        let customSources = Set(customAppSourcePaths.compactMap(normalizeApplicationPath))
-        let generation = applicationReconciliationGeneration
-        let previousIndex = applicationDiscoveryIndex
-        let previousApps = apps
+    private var applicationLayoutPathOrder: [String] {
         let itemPaths = items.flatMap { item -> [String] in
             switch item {
             case .app(let app): return [app.url.path]
@@ -3813,9 +3805,20 @@ final class AppStore: ObservableObject {
             case .empty: return []
             }
         }
-        let savedPathOrder = apps.map { $0.url.path }
+        return apps.map { $0.url.path }
             + folders.flatMap { $0.apps.map { $0.url.path } }
             + itemPaths + Array(missingPlaceholders.keys)
+    }
+
+    /// 智能扫描应用：保持现有排序，新增应用放到最后，缺失应用移除，自动页面内补位
+    private func performApplicationReconciliation(reasons: Set<ApplicationReconciliationReason>) {
+        let sourcePaths = (systemApplicationSearchPaths + customAppSourcePaths)
+            .compactMap(normalizeApplicationPath)
+        let customSources = Set(customAppSourcePaths.compactMap(normalizeApplicationPath))
+        let generation = applicationReconciliationGeneration
+        let previousIndex = applicationDiscoveryIndex
+        let previousApps = apps
+        let savedPathOrder = applicationLayoutPathOrder
         let savedPaths = Set(savedPathOrder.map(standardizedFilePath))
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -4562,8 +4565,7 @@ final class AppStore: ObservableObject {
     }
 
     private func isValidApp(at url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path) &&
-        NSWorkspace.shared.isFilePackage(atPath: url.path)
+        AppInfo.isApplicationPackage(at: url)
     }
 
     private func appInfo(from url: URL, preferredName: String? = nil, includeCustomTitle: Bool = true) -> AppInfo {
@@ -5381,12 +5383,15 @@ final class AppStore: ObservableObject {
             var folderMap: [String: FolderInfo] = [:]
             var foldersInOrder: [FolderInfo] = []
 
-            // 先收集所有 folder 的 appPaths，避免重复构建
+            // Older native imports could persist the same app more than once.
+            // Keep folder precedence, then the first free slot for each path.
+            var claimedPaths = Set<String>()
             for row in saved where row.kind == "folder" {
                 guard let fid = row.folderId else { continue }
                 if folderMap[fid] != nil { continue }
 
                 let folderApps: [AppInfo] = row.appPaths.compactMap { path in
+                    guard claimedPaths.insert(URL(fileURLWithPath: path).path).inserted else { return nil }
                     if let existing = apps.first(where: { $0.url.path == path }) {
                         return existing
                     }
@@ -5407,8 +5412,6 @@ final class AppStore: ObservableObject {
                 foldersInOrder.append(folder)
             }
 
-            let folderAppPathSet: Set<String> = Set(foldersInOrder.flatMap { $0.apps.map { $0.url.path } })
-
             // 合成顶层 items（按页与位置的顺序；保留 empty 以维持每页独立槽位）
             var combined: [LaunchpadItem] = []
             combined.reserveCapacity(saved.count)
@@ -5418,26 +5421,12 @@ final class AppStore: ObservableObject {
                     if let fid = row.folderId, let folder = folderMap[fid] {
                         combined.append(.folder(folder))
                     }
-                case "app":
-                    if let path = row.appPath, !folderAppPathSet.contains(path) {
-                        if let existing = apps.first(where: { $0.url.path == path }) {
-                            clearMissingPlaceholder(for: path)
-                            combined.append(.app(existing))
-                        } else {
-                            let url = URL(fileURLWithPath: path)
-                            if FileManager.default.fileExists(atPath: url.path) {
-                                let info = self.appInfo(from: url)
-                                clearMissingPlaceholder(for: path)
-                                combined.append(.app(info))
-                            } else if let placeholder = updateMissingPlaceholder(path: path,
-                                                                                displayName: row.appDisplayName,
-                                                                                removableSource: row.removableSource) {
-                                combined.append(.missingApp(placeholder))
-                            }
-                        }
-                    }
-                case "missing":
+                case "app", "missing":
                     if let path = row.appPath {
+                        guard claimedPaths.insert(URL(fileURLWithPath: path).path).inserted else {
+                            combined.append(.empty(row.slotId))
+                            continue
+                        }
                         if let existing = apps.first(where: { $0.url.path == path }) {
                             clearMissingPlaceholder(for: path)
                             combined.append(.app(existing))
@@ -6803,6 +6792,7 @@ final class AppStore: ObservableObject {
     // MARK: - 导入应用排序功能
     /// 从JSON数据导入应用排序
     func importAppOrderFromJSON(_ jsonData: Data) -> Bool {
+        layoutReplacementRevision &+= 1
         do {
             let importData = try JSONSerialization.jsonObject(with: jsonData, options: [])
             return processImportedData(importData)
@@ -6813,6 +6803,7 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func applyMacOS26PresetLayout() -> Bool {
+        layoutReplacementRevision &+= 1
         let candidates = presetCandidateAppsInCurrentOrder()
         guard !candidates.isEmpty else { return false }
 
@@ -7001,46 +6992,56 @@ final class AppStore: ObservableObject {
         return false
     }
 
-    /// 从原生 macOS Launchpad 导入布局
     func importFromNativeLaunchpad() async -> (success: Bool, message: String) {
-        guard let modelContext = self.modelContext else {
-            return (false, "数据存储未初始化")
-        }
-
-        do {
-            let importer = NativeLaunchpadImporter(modelContext: modelContext)
-            let result = try importer.importFromNativeLaunchpad()
-
-            // 导入成功后刷新应用数据
-            DispatchQueue.main.async { [weak self] in
-                self?.applyImportedOrderAndFolders()
-                self?.scanApplicationsWithOrderPreservation()
-                self?.triggerGridRefresh()
-            }
-
-            return (true, result.summary)
-        } catch {
-            return (false, "导入失败: \(error.localizedDescription)")
-        }
+        await importNativeLayout { try $0.importFromNativeLaunchpad() }
     }
 
-    /// 从旧版归档（.lmy/.zip 或直接 db）导入
     func importFromLegacyLaunchpadArchive(url: URL) async -> (success: Bool, message: String) {
-        guard let modelContext = self.modelContext else {
-            return (false, "数据存储未初始化")
-        }
+        await importNativeLayout { try $0.importFromLegacyArchive(at: url) }
+    }
+
+    private func importNativeLayout(
+        _ convert: (NativeLaunchpadImporter) throws -> ImportResult
+    ) async -> (success: Bool, message: String) {
+        guard let modelContext else { return (false, "数据存储未初始化") }
+
+        layoutReplacementRevision &+= 1
+        let revision = layoutReplacementRevision
+        let hidden = hiddenAppPaths
+        let itemIDs = items.map(\.id)
+        let previousFolders = folders
+        let customPaths = customAppSourcePaths
+        let sources = (systemApplicationSearchPaths + customPaths).compactMap(normalizeApplicationPath)
+        let customSources = Set(customPaths.compactMap(normalizeApplicationPath))
+        let paths = applicationLayoutPathOrder
+        let previous = applicationDiscoveryIndex
+        let index = await Task.detached(priority: .userInitiated) {
+            NativeLaunchpadAppIndex(sourcePaths: sources, customSourcePaths: customSources,
+                                    savedPathOrder: paths, previousIndex: previous, hiddenPaths: hidden)
+        }.value
 
         do {
-            let importer = NativeLaunchpadImporter(modelContext: modelContext)
-            let result = try importer.importFromLegacyArchive(at: url)
-
-            // 导入成功后刷新应用数据
-            DispatchQueue.main.async { [weak self] in
-                self?.applyImportedOrderAndFolders()
-                self?.scanApplicationsWithOrderPreservation()
-                self?.triggerGridRefresh()
+            try Task.checkCancellation()
+            // A reorder or a folder edit need not replace the entire layout.
+            // Folder equality only checks IDs. Compare the saved contents too,
+            // without treating icon refreshes or a no-op save as user edits.
+            let foldersUnchanged = folders.elementsEqual(previousFolders) { current, previous in
+                current.id == previous.id && current.name == previous.name &&
+                current.apps == previous.apps && current.pinnedAppPaths == previous.pinnedAppPaths
             }
-
+            guard revision == layoutReplacementRevision, hidden == hiddenAppPaths,
+                  itemIDs == items.map(\.id), foldersUnchanged else {
+                throw ImportError.conversionError("A newer layout action superseded this import.")
+            }
+            guard customPaths == customAppSourcePaths else {
+                throw ImportError.conversionError("Application sources changed during import. Please try again.")
+            }
+            // Commit and reload in one main-actor turn. No queued callback may
+            // apply this layout over a subsequent import, reset or preset.
+            let result = try convert(NativeLaunchpadImporter(modelContext: modelContext, applications: index))
+            applyImportedOrderAndFolders(discoveryIndex: index.discoveryIndex)
+            scanApplicationsWithOrderPreservation()
+            triggerGridRefresh()
             return (true, result.summary)
         } catch {
             return (false, "导入失败: \(error.localizedDescription)")

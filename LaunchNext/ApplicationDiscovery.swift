@@ -68,6 +68,9 @@ nonisolated struct ApplicationDiscoverySnapshot: Sendable {
     var index: ApplicationDiscoveryIndex
     var shouldRetry: Bool
     var canonicalPathsBySavedPath: [String: String]
+    // Readable saved apps below an unlisted directory may still have a
+    // verifiable source. These hints are never persisted as observed origins.
+    var legacyOriginsByTarget: [String: Set<ApplicationDiscoveryOrigin>] = [:]
 
     /// Chooses the saved spelling that represents each available target in the
     /// layout. Distinct targets never share a spelling, because a layout path
@@ -385,6 +388,7 @@ nonisolated enum ApplicationDiscoveryScanner {
 
         var available = Set<String>()
         var unavailable = Set<String>()
+        var legacyOriginsByTarget: [String: Set<ApplicationDiscoveryOrigin>] = [:]
         let mountedVolumePaths: Set<String>? = missingLinkTargets.isEmpty ? nil
             : manager.mountedVolumeURLs(includingResourceValuesForKeys: nil).map {
                 Set($0.map { ApplicationPath.standardized($0.path) })
@@ -398,6 +402,14 @@ nonisolated enum ApplicationDiscoveryScanner {
             switch targetState(target) {
             case .valid:
                 available.insert(target)
+                if origins.isEmpty, aliasesByTarget[target] != nil {
+                    for source in pending {
+                        guard let state = sources[source], state.protects(target),
+                              ApplicationPath.isPath(target, within: state.root) else { continue }
+                        legacyOriginsByTarget[target, default: []].insert(
+                            ApplicationDiscoveryOrigin(sourcePath: source, entryPath: target, sourceRootPath: state.root))
+                    }
+                }
             case .inaccessible:
                 unavailable.insert(target)
             case .missing where (missingLinkTargets.contains(target)
@@ -437,7 +449,8 @@ nonisolated enum ApplicationDiscoveryScanner {
             unavailablePaths: unavailable,
             index: index,
             shouldRetry: shouldRetry,
-            canonicalPathsBySavedPath: canonicalPathsBySavedPath
+            canonicalPathsBySavedPath: canonicalPathsBySavedPath,
+            legacyOriginsByTarget: legacyOriginsByTarget
         )
     }
 

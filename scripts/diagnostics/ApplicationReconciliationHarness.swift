@@ -117,6 +117,8 @@ final class ProbeStore {
     private var applicationDiscoveryIndex: ApplicationDiscoveryIndex
     private var applicationScanSnapshot: ApplicationDiscoverySnapshot?
     private let applicationDiscoveryDefaults: UserDefaults
+    private var layoutReplacementRevision: UInt = 0
+    var afterNativeImportScan: (@MainActor () async -> Void)?
     private var applicationReconciliationGeneration = 0
     private var applicationReconciliationRetryCount = 0
     private var resetLayoutAfterApplicationScan = false
@@ -160,6 +162,8 @@ final class ProbeStore {
     func scheduleCustomTitleCacheRefresh() {}
     func triggerFolderUpdate() {}
     func triggerGridRefresh() {}
+    enum FixtureText { case layoutPresetOtherFolderTitle }
+    func localized(_ key: FixtureText) -> String { "Other" }
     func rescan() { requestApplicationReconciliation(reason: .explicit) }
     func fileSystemEventRescan() { requestApplicationReconciliation(reason: .fileSystemEvent) }
     // The real volume handler runs; fixtures install no FSEvents stream.
@@ -2369,9 +2373,28 @@ let tests: [(String, (URL) throws -> Void)] = [
     ("imported hidden apps update search", testImportedHiddenAppsUpdateSearch),
     ("renamed hidden app is found by its new name", testRenamedHiddenAppSearchesByNewName)
 ]
+#if NATIVE_IMPORT_PIPELINE
+let nativeImportTests: [(String, (URL) throws -> Void)] = [
+    ("native import resolves duplicates and retains folders across rescans", testNativeImportSourceResolution),
+    ("unrecognized or wholly unmatched imports preserve existing rows", testInvalidNativeImportPreservesLayout),
+    ("native import honors linked entries and prior origins under incomplete scans", testNativeImportAliasesAndPartialCoverage),
+    ("newer presets and imports supersede pending native imports", testNativeImportReplacementOrdering),
+    ("grid edits supersede pending native imports", testNativeImportGridEdit),
+    ("folder edits supersede pending native imports but no-op saves do not", testNativeImportFolderEdit),
+    ("native import excludes hidden copies before ranking", testNativeImportHiddenCopies),
+    ("native import rejects a vanished match", { try testNativeImportStaleMatch($0, replaced: false) }),
+    ("native import rejects a changed bundle identity", { try testNativeImportStaleMatch($0, replaced: true) }),
+    ("native import retains readable legacy apps under a restricted directory", testNativeImportLegacySource),
+    ("native import consumes each layout path once across pages and folders", testNativeImportDuplicatePaths),
+    ("reload repairs duplicate paths persisted by earlier imports", testPersistedNativeDuplicates),
+]
+#else
+let nativeImportTests: [(String, (URL) throws -> Void)] = []
+#endif
 var failures = 0
 var skipped = 0
-for (name, test) in tests {
+let allTests = tests + nativeImportTests
+for (name, test) in allTests {
     do {
         try test(root)
         print("PASS \(name)")
@@ -2383,5 +2406,5 @@ for (name, test) in tests {
         print("FAIL \(name): \(error)")
     }
 }
-print("SUMMARY \(tests.count - failures - skipped)/\(tests.count) checks passed; \(skipped) skipped")
+print("SUMMARY \(allTests.count - failures - skipped)/\(allTests.count) checks passed; \(skipped) skipped")
 exit(failures == 0 ? 0 : 1)
