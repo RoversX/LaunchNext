@@ -8,21 +8,22 @@ CONFIGURATION="Release"
 
 cd "${ROOT_DIR}"
 
-xcodebuild \
-  -project "${PROJECT}" \
-  -scheme "${SCHEME}" \
-  -configuration "${CONFIGURATION}" \
-  ARCHS="arm64 x86_64" \
-  ONLY_ACTIVE_ARCH=NO \
-  clean build
+# Plain builds can retain source paths in coverage symbols and the debug map.
+# Disable coverage for this build and let Xcode strip before signing.
+BUILD_ARGS=(
+  -project "${PROJECT}"
+  -scheme "${SCHEME}"
+  -configuration "${CONFIGURATION}"
+  ARCHS="arm64 x86_64"
+  ONLY_ACTIVE_ARCH=NO
+  ENABLE_CODE_COVERAGE=NO
+  DEPLOYMENT_POSTPROCESSING=YES
+  STRIP_INSTALLED_PRODUCT=YES
+)
 
-BUILT_PRODUCTS_DIR="$(xcodebuild \
-  -project "${PROJECT}" \
-  -scheme "${SCHEME}" \
-  -configuration "${CONFIGURATION}" \
-  ARCHS="arm64 x86_64" \
-  ONLY_ACTIVE_ARCH=NO \
-  -showBuildSettings \
+xcodebuild "${BUILD_ARGS[@]}" clean build
+
+BUILT_PRODUCTS_DIR="$(xcodebuild "${BUILD_ARGS[@]}" -showBuildSettings \
   | awk -F ' = ' '/^[[:space:]]*BUILT_PRODUCTS_DIR = / { print $2 }' \
   | tail -n 1)"
 
@@ -49,6 +50,10 @@ ZIP_PATH="${RELEASE_DIR}/${ZIP_NAME}"
 CHECKSUMS_PATH="${RELEASE_DIR}/checksums.txt"
 
 ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${ZIP_PATH}"
+if ! python3 "${ROOT_DIR}/scripts/check-release-paths.py" "${ZIP_PATH}"; then
+  rm -f -- "${ZIP_PATH}"
+  exit 1
+fi
 
 (
   cd "${RELEASE_DIR}"

@@ -187,7 +187,7 @@ if [[ -z "${MODE}" ]]; then
   esac
 fi
 
-for tool in xcodebuild xcrun swift codesign spctl ditto lipo plutil shasum security; do
+for tool in xcodebuild xcrun swift codesign spctl ditto lipo plutil shasum security python3; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "error: required tool not found: ${tool}" >&2
     exit 1
@@ -427,6 +427,7 @@ if [[ "${MODE}" != "local" ]]; then
   if [[ "${MODE}" == "notarize" ]]; then
     echo "Preparing notarization submission..."
     ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${NOTARY_SUBMISSION_PATH}"
+    python3 "${SCRIPT_DIR}/check-release-paths.py" "${NOTARY_SUBMISSION_PATH}"
 
     echo "Submitting to Apple's notary service..."
     if ! xcrun notarytool submit "${NOTARY_SUBMISSION_PATH}" \
@@ -535,6 +536,7 @@ if [[ "${MODE}" == "local" && -n "${LOCAL_ZIP_SOURCE}" && "${LOCAL_ZIP_REQUIRES_
 else
   ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${ZIP_PATH}"
 fi
+python3 "${SCRIPT_DIR}/check-release-paths.py" "${ZIP_PATH}"
 
 (
   cd "${DIST_PATH}"
