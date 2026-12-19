@@ -231,6 +231,15 @@ struct GestureStateMachine {
             let leadingGap = leadingRatio - (supportingRatios.max() ?? leadingRatio)
             let updatedTapMetrics = updatedTapMetrics(from: tapMetrics, touches: touches)
 
+            // A symmetric spread has no leading finger. Require a larger
+            // overall expansion and outward movement from at least three
+            // fingers so a parallel swipe cannot satisfy this alternative.
+            let balancedSpread = configuration.requiredFingerCount == 4 &&
+                scaleRatio >= configuration.balancedCloseScaleRatio &&
+                radialRatios.filter { $0 >= configuration.balancedCloseFingerRadiusRatio }.count >= 3
+            let thumbLedSpread = leadingRatio >= configuration.closeLeadingFingerRadiusRatio &&
+                leadingGap >= configuration.minimumCloseLeadingGap &&
+                supportingSpread <= configuration.maximumCloseSupportingSpread
             let action: GestureTriggerAction?
             if centroidDrift <= maxDrift,
                scaleRatio <= configuration.openTriggerScaleRatio,
@@ -239,9 +248,7 @@ struct GestureStateMachine {
             } else if configuration.closeOnPinchOutEnabled,
                       centroidDrift <= maxDrift,
                       scaleRatio >= configuration.closeTriggerScaleRatio,
-                      leadingRatio >= configuration.closeLeadingFingerRadiusRatio,
-                      leadingGap >= configuration.minimumCloseLeadingGap,
-                      supportingSpread <= configuration.maximumCloseSupportingSpread {
+                      balancedSpread || thumbLedSpread {
                 action = .close
             } else {
                 action = nil
