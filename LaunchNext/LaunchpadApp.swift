@@ -371,7 +371,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
                 appStore.$gestureTapAction.removeDuplicates(),
                 appStore.$gestureFingerCount.removeDuplicates()
             ),
-            Publishers.CombineLatest(
+            Publishers.CombineLatest3(
+                appStore.$fiveFingerDesktopEnabled.removeDuplicates(),
                 appStore.$gestureDeviceSelectionMode.removeDuplicates(),
                 appStore.$gestureSelectedDeviceIDs.removeDuplicates()
             )
@@ -379,10 +380,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         .receive(on: RunLoop.main)
         .sink { [weak self] combined, deviceSelection in
             let (enabled, closeOnPinchOut, tapAction, fingerCount) = combined
-            let (deviceSelectionMode, selectedDeviceIDs) = deviceSelection
+            let (desktopEnabled, deviceSelectionMode, selectedDeviceIDs) = deviceSelection
             self?.updateGestureMonitor(
                 enabled: enabled,
                 closeOnPinchOut: closeOnPinchOut,
+                desktopEnabled: desktopEnabled,
                 tapAction: tapAction,
                 fingerCount: fingerCount,
                 deviceSelectionMode: deviceSelectionMode,
@@ -484,6 +486,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     // then remove this method together with bindGesturePreference().
     private func updateGestureMonitor(enabled: Bool,
                                       closeOnPinchOut: Bool,
+                                      desktopEnabled: Bool,
                                       tapAction: AppStore.GestureTapAction,
                                       fingerCount: AppStore.GestureFingerCount,
                                       deviceSelectionMode: GestureDeviceSelectionMode,
@@ -491,6 +494,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         let configuration = GestureMonitor.Configuration(
             isEnabled: enabled || tapAction != .off,
             closeOnPinchOutEnabled: closeOnPinchOut,
+            fiveFingerDesktopEnabled: enabled && desktopEnabled && fingerCount == .four && Self.supportsDesktopGestures,
             tapEnabled: tapAction != .off,
             tapTogglesWindow: tapAction == .toggle,
             deviceSelectionMode: deviceSelectionMode,
@@ -520,6 +524,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         guard !isAnimatingWindow else { return }
 
         switch action {
+        case .showDesktop, .restoreWindows:
+            setDesktopVisible(action == .showDesktop)
         case .open:
             guard !windowIsVisible else { return }
             showWindow()
@@ -533,6 +539,42 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
                 showWindow()
             }
         }
+    }
+
+    // The Dock's private set operation is directional. A toggle would
+    // bring windows back on a second spread. Only opt in on macOS 26.
+    private static let sendDockNotification: (@convention(c) (CFString, Int32) -> Int32)? = {
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26,
+              let framework = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY),
+              let symbol = dlsym(framework, "CoreDockSendNotification") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) (CFString, Int32) -> Int32).self)
+    }()
+
+    static var supportsDesktopGestures: Bool { sendDockNotification != nil }
+
+    private var pendingDesktopRequest: DispatchWorkItem?
+
+    private func setDesktopVisible(_ visible: Bool) {
+        pendingDesktopRequest?.cancel()
+        let request = DispatchWorkItem { [weak self] in
+            guard let self, !self.isTerminating, !self.isPerformingExternalSystemDrag,
+                  self.appStore.gestureEnabled, self.appStore.fiveFingerDesktopEnabled,
+                  self.appStore.gestureFingerCount == .four,
+                  let send = Self.sendDockNotification else { return }
+            let status = send("com.apple.showdesktop.set" as CFString, visible ? 1 : 0)
+            if status != 0 {
+                NSLog("LaunchNext: Dock desktop request failed (%d)", status)
+            }
+        }
+        pendingDesktopRequest = request
+        // Let the current touch sequence and any launcher dismissal finish.
+        let dismissLauncher = visible && windowIsVisible
+        if dismissLauncher {
+            appStore.isSetting = false
+            hideWindow()
+        }
+        let delay = dismissLauncher ? appStore.windowAnimationDuration + 0.1 : 0.06
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: request)
     }
 
     private func updateCLIIPCServer(enabled: Bool) {
