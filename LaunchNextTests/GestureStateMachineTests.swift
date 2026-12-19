@@ -75,4 +75,29 @@ final class GestureStateMachineTests: XCTestCase {
         XCTAssertEqual(machine.consume(samples: pinch, at: 0.43), .open)
         XCTAssertNil(machine.consume(samples: [], at: 0.44))
     }
+
+    func testBalancedFourFingerSpreadClosesOnceWhenEnabled() {
+        for enabled in [true, false] {
+            let config = GestureConfiguration(isEnabled: true, closeOnPinchOutEnabled: enabled)
+            var machine = GestureStateMachine(configuration: config)
+            XCTAssertNil(machine.consume(samples: contacts(4), at: 0))
+            XCTAssertNil(machine.consume(samples: contacts(4), at: 0.04))
+            let actions = (1...12).compactMap { step in
+                machine.consume(samples: contacts(4, radius: 0.18 + 0.006 * Double(step)),
+                                at: 0.04 + 0.01 * Double(step))
+            }
+            XCTAssertEqual(actions, enabled ? [.close] : [])
+        }
+    }
+
+    func testParallelSwipeWithSmallExpansionDoesNotClose() {
+        let config = GestureConfiguration(isEnabled: true, closeOnPinchOutEnabled: true)
+        var machine = GestureStateMachine(configuration: config)
+        for step in 0...15 {
+            let samples = contacts(4, radius: 0.18 + 0.0008 * Double(step)).map {
+                GestureTouchSample(id: $0.id, point: CGPoint(x: $0.point.x + 0.008 * Double(step), y: $0.point.y))
+            }
+            XCTAssertNil(machine.consume(samples: samples, at: Double(step) / 100))
+        }
+    }
 }

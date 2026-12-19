@@ -19,6 +19,8 @@ struct GestureConfiguration: Equatable {
     var openTriggerScaleRatio: Double = 0.84
     var closeTriggerScaleRatio: Double = 1.06
     var openPerFingerRadiusRatio: Double = 0.96
+    var balancedCloseScaleRatio: Double = 1.095
+    var balancedCloseFingerRadiusRatio: Double = 1.045
     var closeLeadingFingerRadiusRatio: Double = 1.12
     var minimumOpenParticipatingFingerCount: Int = 3
     var minimumCloseLeadingGap: Double = 0.06
