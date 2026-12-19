@@ -412,6 +412,7 @@ final class AppStore: ObservableObject {
     // Safe to remove together with LaunchNext/Gesture/ and gesture UI wiring
     // if the private multitouch feature is dropped later.
     static let gestureEnabledKey = "gestureEnabled"
+    static let fiveFingerDesktopKey = "fiveFingerDesktopEnabled"
     static let gestureCloseOnPinchOutKey = "gestureCloseOnPinchOut"
     static let gestureTapActionKey = "gestureTapAction"
     static let gestureFingerCountKey = "gestureFingerCount"
@@ -1123,6 +1124,7 @@ final class AppStore: ObservableObject {
 
         globalHotKey = Self.loadHotKeyConfiguration()
         gestureEnabled = UserDefaults.standard.object(forKey: Self.gestureEnabledKey) as? Bool ?? false
+        fiveFingerDesktopEnabled = UserDefaults.standard.bool(forKey: Self.fiveFingerDesktopKey)
         gestureCloseOnPinchOut = UserDefaults.standard.object(forKey: Self.gestureCloseOnPinchOutKey) as? Bool ?? false
         gestureTapAction = GestureTapAction(rawValue: UserDefaults.standard.string(forKey: Self.gestureTapActionKey) ?? "") ?? .off
         gestureFingerCount = GestureFingerCount(rawValue: UserDefaults.standard.integer(forKey: Self.gestureFingerCountKey)) ?? .four
@@ -2320,6 +2322,13 @@ final class AppStore: ObservableObject {
         didSet {
             guard gestureCloseOnPinchOut != oldValue else { return }
             UserDefaults.standard.set(gestureCloseOnPinchOut, forKey: Self.gestureCloseOnPinchOutKey)
+        }
+    }
+
+    @Published var fiveFingerDesktopEnabled = UserDefaults.standard.bool(forKey: AppStore.fiveFingerDesktopKey) {
+        didSet {
+            guard fiveFingerDesktopEnabled != oldValue else { return }
+            UserDefaults.standard.set(fiveFingerDesktopEnabled, forKey: Self.fiveFingerDesktopKey)
         }
     }
 

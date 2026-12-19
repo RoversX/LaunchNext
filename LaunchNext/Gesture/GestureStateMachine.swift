@@ -10,6 +10,8 @@ enum GestureTriggerAction {
     case open
     case close
     case toggle
+    case showDesktop
+    case restoreWindows
 }
 
 struct GestureStateMachine {
@@ -39,6 +41,7 @@ struct GestureStateMachine {
     }
 
     private var state: State = .idle
+    private var desktopGesture: DesktopGesture?
     private let configuration: GestureConfiguration
     private let smoothingAlpha = 0.7
 
@@ -54,6 +57,39 @@ struct GestureStateMachine {
 
     mutating func consume(samples: [GestureTouchSample], at time: TimeInterval = ProcessInfo.processInfo.systemUptime) -> GestureTriggerAction? {
         let touches = normalized(samples)
+
+        // Once a fifth contact joins, consume the entire sequence, including
+        // staggered lifts. Its last four contacts are not a launcher tap.
+        if var desktop = desktopGesture {
+            if touches.isEmpty {
+                desktopGesture = nil
+                state = desktop.action == nil ? .idle : .cooldown(until: time + configuration.cooldownDuration)
+                return desktop.action
+            }
+            desktop.update(touches, matchesRequired: configuration.requiredConsecutiveMatches)
+            desktopGesture = desktop
+            return nil
+        }
+        if configuration.isEnabled, configuration.fiveFingerDesktopEnabled,
+           configuration.requiredFingerCount == 4, touches.count == 5 {
+            var initial: [Int32: CGPoint] = [:]
+            switch state {
+            case .triggered:
+                return nil
+            case let .cooldown(until, _) where time < until:
+                return nil
+            case let .arming(_, _, _, _, metrics), let .tracking(_, _, _, _, _, _, metrics):
+                // Include movement before a slightly late fifth finger.
+                if time - metrics.startedAt < 0.25 { initial = metrics.initialPoints }
+            default:
+                break
+            }
+            var desktop = DesktopGesture(baseline: initial)
+            desktop.update(touches, matchesRequired: configuration.requiredConsecutiveMatches)
+            desktopGesture = desktop
+            state = .idle
+            return nil
+        }
 
         switch state {
         case .idle, .cooldown:
@@ -375,5 +411,64 @@ struct GestureStateMachine {
     private func appended<T>(_ values: [T], value: T, limit: Int = 6) -> [T] {
         let suffixCount = max(limit - 1, 0)
         return Array(values.suffix(suffixCount)) + [value]
+    }
+}
+
+/// Compare distances between matching contacts so translation and rotation
+/// alone cannot trigger Show Desktop. Emit a single direction on release.
+private struct DesktopGesture {
+    var baseline: [Int32: CGPoint]
+    private(set) var action: GestureTriggerAction?
+    private var matches = 0
+
+    init(baseline: [Int32: CGPoint]) {
+        self.baseline = baseline
+    }
+
+    mutating func update(_ touches: [GestureTouchSample], matchesRequired: Int) {
+        guard action == nil else { return }
+        let common = touches.compactMap { touch in
+            baseline[touch.id].map { (start: $0, end: touch.point) }
+        }
+        // One contact can lift early. Rebase after a change of contact IDs.
+        guard common.count >= 4 else {
+            matches = 0
+            if touches.count == 5 {
+                baseline = Dictionary(touches.map { ($0.id, $0.point) }, uniquingKeysWith: { first, _ in first })
+            }
+            return
+        }
+
+        var expanded = 0
+        var contracted = 0
+        var pairs = 0
+        var initialDistance = 0.0
+        var delta = 0.0
+        for (index, a) in common.enumerated() {
+            for b in common.dropFirst(index + 1) {
+                let before = hypot(a.start.x - b.start.x, a.start.y - b.start.y)
+                let after = hypot(a.end.x - b.end.x, a.end.y - b.end.y)
+                initialDistance += before
+                delta += after - before
+                pairs += 1
+                let threshold = max(0.012, before * 0.055)
+                if after - before > threshold { expanded += 1 }
+                if before - after > threshold { contracted += 1 }
+            }
+        }
+
+        // Require a majority of pairs to move together. Absolute floors in
+        // normalized coordinates reject jitter when fingers start close together.
+        let minimum = max(initialDistance * 0.09, Double(pairs) * 0.019)
+        if delta > minimum && expanded * 2 > pairs {
+            matches = max(0, matches) + 1
+        } else if delta < -minimum && contracted * 2 > pairs {
+            matches = min(0, matches) - 1
+        } else {
+            matches = 0
+        }
+        if abs(matches) >= matchesRequired {
+            action = matches > 0 ? .showDesktop : .restoreWindows
+        }
     }
 }
