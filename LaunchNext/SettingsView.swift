@@ -191,7 +191,7 @@ struct SettingsView: View {
                                         .foregroundStyle(.white)
                                 )
                                 .frame(width: sidebarIconFrame, height: sidebarIconFrame)
-                                .liquidGlass()
+                                .liquidGlass(in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 1)
 
                             Text(appStore.localized(section.localizationKey))
