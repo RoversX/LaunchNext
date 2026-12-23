@@ -438,6 +438,21 @@ private var hotCornerToggleWhenOpenBinding: Binding<Bool> {
 // If gesture support is removed later, delete these bindings together with the
 // gesture card below, the AppStore gesture fields, LaunchpadApp gesture wiring,
 // and LaunchNext/Gesture/.
+private var canUseDesktopGestures: Bool {
+    appStore.gestureEnabled && appStore.gestureFingerCount == .four && AppDelegate.supportsDesktopGestures
+}
+
+private var fiveFingerDesktopBinding: Binding<Bool> {
+    Binding(
+        get: { appStore.fiveFingerDesktopEnabled },
+        set: { newValue in
+            DispatchQueue.main.async {
+                appStore.fiveFingerDesktopEnabled = newValue
+            }
+        }
+    )
+}
+
 private var gestureEnabledBinding: Binding<Bool> {
     Binding(
         get: { appStore.gestureEnabled },
@@ -4198,6 +4213,11 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                     }
                 }
 
+                if canUseDesktopGestures {
+                    Toggle(appStore.localized(.fiveFingerDesktopTitle), isOn: fiveFingerDesktopBinding)
+                        .toggleStyle(.switch)
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     Text(appStore.localized(.gestureInputDeviceTitle))
                         .font(.headline)
@@ -4244,7 +4264,8 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(appStore.localized(.gestureSystemHintTitle))
                         .font(.footnote.weight(.semibold))
-                    Text(appStore.localized(.gestureSystemHintBody))
+                    Text(appStore.localized(canUseDesktopGestures && appStore.fiveFingerDesktopEnabled
+                                            ? .fiveFingerDesktopHint : .gestureSystemHintBody))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -5884,6 +5905,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                     // is dropped later.
                     keys.insert(AppStore.gestureEnabledKey)
                     keys.insert(AppStore.gestureCloseOnPinchOutKey)
+                    keys.insert(AppStore.fiveFingerDesktopKey)
                     keys.insert(AppStore.gestureTapActionKey)
                     keys.insert(AppStore.gestureFingerCountKey)
                     keys.insert(AppStore.gestureDeviceSelectionModeKey)

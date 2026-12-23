@@ -10,6 +10,7 @@ enum GestureDeviceSelectionMode: String, CaseIterable, Codable, Identifiable {
 struct GestureConfiguration: Equatable {
     var isEnabled: Bool
     var closeOnPinchOutEnabled: Bool = false
+    var fiveFingerDesktopEnabled = false
     var tapEnabled: Bool = false
     var tapTogglesWindow: Bool = false
     var deviceSelectionMode: GestureDeviceSelectionMode = .automatic
