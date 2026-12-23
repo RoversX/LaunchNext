@@ -39,7 +39,9 @@
         _sensorSurfaceWidth = width;
         _sensorSurfaceHeight = height;
 
-        BOOL looksLikeTouchBar = width > 1000 && height < 100;
+        // Some sensors report larger units (e.g. 23212 x 810). Preserve
+        // the existing small-height check and account for the aspect ratio.
+        BOOL looksLikeTouchBar = width > 1000 && (height < 100 || width > 10.0 * height);
         BOOL looksLikeTrackpad = width > height && width > 50 && height > 20 && !looksLikeTouchBar;
 
         // Determine device name based on family ID mapping.
@@ -73,8 +75,10 @@
                 _deviceName = @"MacBook Trackpad";
                 _isTrackpad = YES;
             }
-        } else if (familyID == 108 || familyID == 109) {
-            // M4 Macbook Pro Trackpad
+        } else if (familyID == 108 || familyID == 109 ||
+                   (familyID == 113 && MTDeviceIsBuiltIn && _isBuiltIn && looksLikeTrackpad)) {
+            // Family 113 is shared with Magic Mouse. Require a confirmed
+            // built-in sensor and trackpad geometry before overriding it.
             _deviceName = @"MacBook Trackpad";
             _isTrackpad = YES;
         } else if (familyID == 112 || familyID == 113) {
@@ -88,7 +92,7 @@
         } else {
             // Unknown device - use dimensions to make an educated guess
             // Heuristic: trackpads are typically wider than tall and have reasonable dimensions
-            // Touch Bar is very wide and narrow (>1000 width, <100 height)
+            // Touch Bar is very wide and narrow.
             // Regular trackpads are usually wider than tall but not extremely so
             if (looksLikeTouchBar) {
                 _deviceName = [NSString stringWithFormat:@"Unknown Touch Bar (FamilyID: %d)", familyID];
