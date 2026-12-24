@@ -224,7 +224,9 @@ struct LaunchpadView: View {
                    columns: appStore.gridColumnsPerPage,
                    rows: appStore.gridRowsPerPage,
                    columnSpacing: CGFloat(appStore.iconColumnSpacing),
-                   rowSpacing: CGFloat(appStore.iconRowSpacing))
+                   rowSpacing: CGFloat(appStore.iconRowSpacing),
+                   horizontalPaddingRatio: CGFloat(appStore.gridSidePaddingPercent / 100),
+                   topPaddingRatio: CGFloat(appStore.gridTopPaddingPercent / 100))
     }
 
     private var backdropOpacity: Double {
@@ -3421,13 +3423,19 @@ struct GridConfig {
     private let rowCount: Int
     private let columnSpacingValue: CGFloat
     private let rowSpacingValue: CGFloat
+    private let horizontalPaddingRatio: CGFloat
+    private let topPaddingRatio: CGFloat
 
     init(isFullscreen: Bool = false,
          columns: Int = 7,
          rows: Int = 5,
          columnSpacing: CGFloat = 20,
-         rowSpacing: CGFloat = 14) {
+         rowSpacing: CGFloat = 14,
+         horizontalPaddingRatio: CGFloat = 0.04,
+         topPaddingRatio: CGFloat = 0.035) {
         self.isFullscreen = isFullscreen
+        self.horizontalPaddingRatio = max(0, horizontalPaddingRatio)
+        self.topPaddingRatio = max(0, topPaddingRatio)
         self.columnCount = max(1, columns)
         self.rowCount = max(1, rows)
         self.columnSpacingValue = max(0, columnSpacing)
@@ -3453,8 +3461,8 @@ struct GridConfig {
     let pageNavigation = PageNavigation()
     let folderCreateDwell: TimeInterval = 0
     
-    var horizontalPadding: CGFloat { isFullscreen ? 0.04 : 0 }
-    var topPadding: CGFloat { isFullscreen ? 0.035 : 0 }
+    var horizontalPadding: CGFloat { isFullscreen ? horizontalPaddingRatio : 0 }
+    var topPadding: CGFloat { isFullscreen ? topPaddingRatio : 0 }
     var bottomPadding: CGFloat { isFullscreen ? 0.06 : 0 }
     
     var gridItems: [GridItem] {

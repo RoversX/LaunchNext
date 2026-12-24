@@ -1689,6 +1689,25 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // Custom: adjustable outer margins of the fullscreen grid (percent of screen size).
+    static let gridSidePaddingPercentKey = "customGridSidePaddingPercent"
+    static let gridTopPaddingPercentKey = "customGridTopPaddingPercent"
+    static let gridPaddingPercentRange: ClosedRange<Double> = 0...20
+
+    @Published var gridSidePaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.gridSidePaddingPercentKey) as? Double ?? 4.0
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(gridSidePaddingPercent, forKey: Self.gridSidePaddingPercentKey) }
+    }
+
+    @Published var gridTopPaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.gridTopPaddingPercentKey) as? Double ?? 3.5
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(gridTopPaddingPercent, forKey: Self.gridTopPaddingPercentKey) }
+    }
+
     @Published var pageIndicatorTopPadding: Double = AppStore.defaultPageIndicatorTopPadding {
         didSet {
             let clamped = Self.clampPageIndicatorTopPadding(pageIndicatorTopPadding)

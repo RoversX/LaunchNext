@@ -5556,6 +5556,34 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                        step: 1)
             }
 
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Grid side margin")
+                        .font(.headline)
+                    Spacer()
+                    Text(String(format: "%.1f%%", appStore.gridSidePaddingPercent))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $appStore.gridSidePaddingPercent,
+                       in: AppStore.gridPaddingPercentRange,
+                       step: 0.5)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Grid top margin")
+                        .font(.headline)
+                    Spacer()
+                    Text(String(format: "%.1f%%", appStore.gridTopPaddingPercent))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $appStore.gridTopPaddingPercent,
+                       in: AppStore.gridPaddingPercentRange,
+                       step: 0.5)
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 Text(appStore.localized(.gridSizeChangeWarning))
                 Text(appStore.localized(.pageIndicatorHint))
