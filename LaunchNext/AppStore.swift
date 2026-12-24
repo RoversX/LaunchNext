@@ -1689,6 +1689,51 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // Custom: adjustable outer margins of the fullscreen grid (percent of screen size).
+    static let gridSidePaddingPercentKey = "customGridSidePaddingPercent"
+    static let gridTopPaddingPercentKey = "customGridTopPaddingPercent"
+    static let compactGridSidePaddingPercentKey = "customCompactGridSidePaddingPercent"
+    static let compactGridTopPaddingPercentKey = "customCompactGridTopPaddingPercent"
+    static let gridPaddingPercentRange: ClosedRange<Double> = 0...20
+
+    @Published var gridSidePaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.gridSidePaddingPercentKey) as? Double ?? 4.0
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(gridSidePaddingPercent, forKey: Self.gridSidePaddingPercentKey) }
+    }
+
+    @Published var gridTopPaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.gridTopPaddingPercentKey) as? Double ?? 3.5
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(gridTopPaddingPercent, forKey: Self.gridTopPaddingPercentKey) }
+    }
+
+    // Compact (windowed) mode has its own margins; they default to none,
+    // as before.
+    @Published var compactGridSidePaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.compactGridSidePaddingPercentKey) as? Double ?? 0
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(compactGridSidePaddingPercent, forKey: Self.compactGridSidePaddingPercentKey) }
+    }
+
+    @Published var compactGridTopPaddingPercent: Double = {
+        let v = UserDefaults.standard.object(forKey: AppStore.compactGridTopPaddingPercentKey) as? Double ?? 0
+        return min(max(v, AppStore.gridPaddingPercentRange.lowerBound), AppStore.gridPaddingPercentRange.upperBound)
+    }() {
+        didSet { UserDefaults.standard.set(compactGridTopPaddingPercent, forKey: Self.compactGridTopPaddingPercentKey) }
+    }
+
+    var effectiveGridSidePaddingPercent: Double {
+        isFullscreenMode ? gridSidePaddingPercent : compactGridSidePaddingPercent
+    }
+
+    var effectiveGridTopPaddingPercent: Double {
+        isFullscreenMode ? gridTopPaddingPercent : compactGridTopPaddingPercent
+    }
+
     @Published var pageIndicatorTopPadding: Double = AppStore.defaultPageIndicatorTopPadding {
         didSet {
             let clamped = Self.clampPageIndicatorTopPadding(pageIndicatorTopPadding)

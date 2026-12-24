@@ -224,7 +224,9 @@ struct LaunchpadView: View {
                    columns: appStore.gridColumnsPerPage,
                    rows: appStore.gridRowsPerPage,
                    columnSpacing: CGFloat(appStore.iconColumnSpacing),
-                   rowSpacing: CGFloat(appStore.iconRowSpacing))
+                   rowSpacing: CGFloat(appStore.iconRowSpacing),
+                   horizontalPaddingRatio: CGFloat(appStore.effectiveGridSidePaddingPercent / 100),
+                   topPaddingRatio: CGFloat(appStore.effectiveGridTopPaddingPercent / 100))
     }
 
     private var backdropOpacity: Double {
@@ -655,9 +657,9 @@ struct LaunchpadView: View {
     }
 
     private func launchpadMainContent(in geo: GeometryProxy) -> some View {
-        let actualTopPadding = config.isFullscreen ? geo.size.height * config.topPadding : 0
+        let actualTopPadding = geo.size.height * config.topPadding
         let actualBottomPadding = config.isFullscreen ? geo.size.height * config.bottomPadding : 0
-        let actualHorizontalPadding = config.isFullscreen ? geo.size.width * config.horizontalPadding : 0
+        let actualHorizontalPadding = geo.size.width * config.horizontalPadding
         let indicatorTopPadding = appStore.effectivePageIndicatorTopPadding(for: currentScreenID)
         let indicatorOffset = appStore.effectivePageIndicatorOffset(for: currentScreenID)
 
@@ -741,12 +743,12 @@ struct LaunchpadView: View {
                         // Track the total header height, including dynamic top padding and extra spacing.
                         Color.clear.onAppear {
                             let extra: CGFloat = 24
-                            let total = (config.isFullscreen ? geo.size.height * config.topPadding : 0) + proxy.size.height + extra
+                            let total = (geo.size.height * config.topPadding) + proxy.size.height + extra
                             DispatchQueue.main.async { headerTotalHeight = total }
                         }
                         .onChange(of: proxy.size) { _, _ in
                             let extra: CGFloat = 24
-                            let total = (config.isFullscreen ? geo.size.height * config.topPadding : 0) + proxy.size.height + extra
+                            let total = (geo.size.height * config.topPadding) + proxy.size.height + extra
                             DispatchQueue.main.async { headerTotalHeight = total }
                         }
                         .allowsHitTesting(false)
@@ -921,7 +923,7 @@ struct LaunchpadView: View {
                 let h = proxy.size.height
                 let topSafe = max(0, headerTotalHeight)
                 let bottomPad = max(config.isFullscreen ? h * config.bottomPadding : 0, 24)
-                let sidePad = max(config.isFullscreen ? w * config.horizontalPadding : 0, 24)
+                let sidePad = max(w * config.horizontalPadding, 24)
 
                 // Header area: pass through.
                 VStack(spacing: 0) {
@@ -3421,13 +3423,20 @@ struct GridConfig {
     private let rowCount: Int
     private let columnSpacingValue: CGFloat
     private let rowSpacingValue: CGFloat
+    private let horizontalPaddingRatio: CGFloat
+    private let topPaddingRatio: CGFloat
 
     init(isFullscreen: Bool = false,
          columns: Int = 7,
          rows: Int = 5,
          columnSpacing: CGFloat = 20,
-         rowSpacing: CGFloat = 14) {
+         rowSpacing: CGFloat = 14,
+         horizontalPaddingRatio: CGFloat? = nil,
+         topPaddingRatio: CGFloat? = nil) {
         self.isFullscreen = isFullscreen
+        // Defaults match the previous fixed values: 4% / 3.5% in fullscreen, none in compact.
+        self.horizontalPaddingRatio = max(0, horizontalPaddingRatio ?? (isFullscreen ? 0.04 : 0))
+        self.topPaddingRatio = max(0, topPaddingRatio ?? (isFullscreen ? 0.035 : 0))
         self.columnCount = max(1, columns)
         self.rowCount = max(1, rows)
         self.columnSpacingValue = max(0, columnSpacing)
@@ -3453,8 +3462,8 @@ struct GridConfig {
     let pageNavigation = PageNavigation()
     let folderCreateDwell: TimeInterval = 0
     
-    var horizontalPadding: CGFloat { isFullscreen ? 0.04 : 0 }
-    var topPadding: CGFloat { isFullscreen ? 0.035 : 0 }
+    var horizontalPadding: CGFloat { horizontalPaddingRatio }
+    var topPadding: CGFloat { topPaddingRatio }
     var bottomPadding: CGFloat { isFullscreen ? 0.06 : 0 }
     
     var gridItems: [GridItem] {
