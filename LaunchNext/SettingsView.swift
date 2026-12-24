@@ -5203,6 +5203,27 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
+    // Margin sliders edit the values for the layout mode that is active now.
+    private var gridSidePaddingBinding: Binding<Double> {
+        Binding(
+            get: { appStore.isFullscreenMode ? appStore.gridSidePaddingPercent : appStore.compactGridSidePaddingPercent },
+            set: { newValue in
+                if appStore.isFullscreenMode { appStore.gridSidePaddingPercent = newValue }
+                else { appStore.compactGridSidePaddingPercent = newValue }
+            }
+        )
+    }
+
+    private var gridTopPaddingBinding: Binding<Double> {
+        Binding(
+            get: { appStore.isFullscreenMode ? appStore.gridTopPaddingPercent : appStore.compactGridTopPaddingPercent },
+            set: { newValue in
+                if appStore.isFullscreenMode { appStore.gridTopPaddingPercent = newValue }
+                else { appStore.compactGridTopPaddingPercent = newValue }
+            }
+        )
+    }
+
     private var customBackgroundImagePathIsEmpty: Bool {
         appStore.customBackgroundImagePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -5558,28 +5579,28 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Grid side margin")
+                    Text(appStore.isFullscreenMode ? "Grid side margin (fullscreen)" : "Grid side margin (compact)")
                         .font(.headline)
                     Spacer()
-                    Text(String(format: "%.1f%%", appStore.gridSidePaddingPercent))
+                    Text(String(format: "%.1f%%", gridSidePaddingBinding.wrappedValue))
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $appStore.gridSidePaddingPercent,
+                Slider(value: gridSidePaddingBinding,
                        in: AppStore.gridPaddingPercentRange,
                        step: 0.5)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Grid top margin")
+                    Text(appStore.isFullscreenMode ? "Grid top margin (fullscreen)" : "Grid top margin (compact)")
                         .font(.headline)
                     Spacer()
-                    Text(String(format: "%.1f%%", appStore.gridTopPaddingPercent))
+                    Text(String(format: "%.1f%%", gridTopPaddingBinding.wrappedValue))
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $appStore.gridTopPaddingPercent,
+                Slider(value: gridTopPaddingBinding,
                        in: AppStore.gridPaddingPercentRange,
                        step: 0.5)
             }
