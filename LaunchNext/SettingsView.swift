@@ -5233,7 +5233,9 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         panel.prompt = appStore.localized(.chooseBackgroundImage)
 
         guard AppDelegate.withModalDialog({ panel.runModal() }) == .OK, let url = panel.url else { return false }
-        appStore.customBackgroundImagePath = url.standardizedFileURL.path
+        // Keep our own copy so deleting or moving the original doesn't lose it.
+        let storedURL = appStore.storeCustomBackgroundImage(from: url) ?? url
+        appStore.customBackgroundImagePath = storedURL.standardizedFileURL.path
         appStore.backgroundImageSource = .customImage
         backgroundImageSourceSelection = .customImage
         return true

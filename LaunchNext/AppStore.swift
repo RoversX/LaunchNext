@@ -6853,6 +6853,43 @@ final class AppStore: ObservableObject {
         return rep.representation(using: .png, properties: [:])
     }
 
+    /// Copies a chosen background image into LaunchNext's Application Support
+    /// folder (replacing the previous one) so the background keeps working
+    /// if the original file is moved or deleted. Returns the copy's URL, or
+    /// nil if copying failed.
+    func storeCustomBackgroundImage(from sourceURL: URL) -> URL? {
+        let fm = FileManager.default
+        let directory = Self.ensureAppSupportDirectory()
+        let baseName = "CustomBackground"
+        let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension.lowercased()
+        // A new name each time, so the background view sees a new path and
+        // reloads instead of reusing its cached image.
+        let stamp = Int(Date().timeIntervalSince1970)
+        let destination = directory.appendingPathComponent("\(baseName)-\(stamp).\(ext)")
+        if sourceURL.standardizedFileURL == destination.standardizedFileURL { return destination }
+
+        // Copy to a temporary name first so a failed copy keeps the old image.
+        let temporary = directory.appendingPathComponent(".\(baseName)-incoming.\(ext)")
+        try? fm.removeItem(at: temporary)
+        do {
+            try fm.copyItem(at: sourceURL, to: temporary)
+        } catch {
+            return nil
+        }
+        if let existing = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in existing where file.lastPathComponent.hasPrefix(baseName) {
+                try? fm.removeItem(at: file)
+            }
+        }
+        do {
+            try fm.moveItem(at: temporary, to: destination)
+        } catch {
+            try? fm.removeItem(at: temporary)
+            return nil
+        }
+        return destination
+    }
+
     private static func ensureAppSupportDirectory() -> URL {
         let fm = FileManager.default
         if let base = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
