@@ -427,6 +427,7 @@ enum LocalizationKey: String {
     case contextMenuShowInLayout
     case contextMenuShowInFinder
     case contextMenuCopyAppPath
+    case contextMenuAddToDock
     case contextMenuRemoveQuarantineInTerminal
     case contextMenuPinToFolderQuickLaunchTop
     case contextMenuUnpinFromFolderQuickLaunchTop
@@ -4066,6 +4067,7 @@ final class LocalizationManager {
             .contextMenuShowInLayout: "Show in Layout",
             .contextMenuShowInFinder: "Show in Finder",
             .contextMenuCopyAppPath: "Copy App Path",
+            .contextMenuAddToDock: "Add to Dock",
             .contextMenuPinToFolderQuickLaunchTop: "Pin to Quick Launch Top",
             .contextMenuUnpinFromFolderQuickLaunchTop: "Unpin from Quick Launch Top",
             .contextMenuRenameFolder: "Rename Folder",

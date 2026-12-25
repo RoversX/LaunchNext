@@ -4983,6 +4983,51 @@ final class AppStore: ObservableObject {
         return pasteboard.setString(app.url.path, forType: .string)
     }
 
+    /// Adds the app to the end of the Dock's app section (the same place a
+    /// drag onto the Dock would put it) and restarts the Dock to apply it.
+    /// Does nothing if the app is already in the Dock.
+    func addAppToDock(_ app: AppInfo) -> Bool {
+        let appPath = app.url.standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: appPath) else { return false }
+
+        let domain = "com.apple.dock" as CFString
+        let key = "persistent-apps" as CFString
+        var tiles = (CFPreferencesCopyAppValue(key, domain) as? [[String: Any]]) ?? []
+
+        let alreadyInDock = tiles.contains { tile in
+            guard let tileData = tile["tile-data"] as? [String: Any],
+                  let fileData = tileData["file-data"] as? [String: Any],
+                  let urlString = fileData["_CFURLString"] as? String else { return false }
+            let existingPath = URL(string: urlString)?.standardizedFileURL.path ?? urlString
+            return existingPath == appPath || urlString == appPath
+        }
+        if alreadyInDock { return true }
+
+        let fileURL = URL(fileURLWithPath: appPath, isDirectory: true)
+        let tile: [String: Any] = [
+            "tile-type": "file-tile",
+            "tile-data": [
+                "file-data": [
+                    "_CFURLString": fileURL.absoluteString,
+                    "_CFURLStringType": 15
+                ]
+            ]
+        ]
+        tiles.append(tile)
+        CFPreferencesSetAppValue(key, tiles as CFArray, domain)
+        guard CFPreferencesAppSynchronize(domain) else { return false }
+
+        let restartDock = Process()
+        restartDock.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        restartDock.arguments = ["Dock"]
+        do {
+            try restartDock.run()
+        } catch {
+            return false
+        }
+        return true
+    }
+
     @MainActor
     func requestQuarantineRemovalInTerminal(for app: AppInfo) {
         let targetURL: URL

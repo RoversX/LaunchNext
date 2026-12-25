@@ -14,6 +14,8 @@ extension AppContextMenuTitleKey {
             return .contextMenuShowInFinder
         case .copyAppPath:
             return .contextMenuCopyAppPath
+        case .addToDock:
+            return .contextMenuAddToDock
         case .removeQuarantineInTerminal:
             return .contextMenuRemoveQuarantineInTerminal
         case .hideApp:
@@ -113,6 +115,10 @@ private final class LaunchNextContextMenuRouteHandler: AppContextMenuRouteHandli
 
     func copyPath(_ app: AppInfo) {
         if !appStore.copyAppPath(app) { NSSound.beep() }
+    }
+
+    func addToDock(_ app: AppInfo) {
+        if !appStore.addAppToDock(app) { NSSound.beep() }
     }
 
     func removeQuarantine(_ app: AppInfo) {

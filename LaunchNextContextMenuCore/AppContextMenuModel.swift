@@ -18,6 +18,7 @@ public enum AppContextMenuAction: Hashable {
     case showInLayout
     case showInFinder
     case copyPath
+    case addToDock
     case removeQuarantine
     case hideApp
     case unhideApp
@@ -35,6 +36,7 @@ public enum AppContextMenuTitleKey: Equatable {
     case showInLayout
     case showInFinder
     case copyAppPath
+    case addToDock
     case removeQuarantineInTerminal
     case hideApp
     case unhideApp
@@ -162,7 +164,8 @@ public enum AppContextMenuBuilder {
     ) -> [AppContextMenuEntry] {
         var entries: [AppContextMenuEntry] = [
             item(.showInFinder, .showInFinder, symbol: "folder"),
-            item(.copyPath, .copyAppPath, symbol: "doc.on.doc")
+            item(.copyPath, .copyAppPath, symbol: "doc.on.doc"),
+            item(.addToDock, .addToDock, symbol: "dock.rectangle")
         ]
 
         if capabilities.canShowInLayout, !capabilities.isHiddenApp {
@@ -299,6 +302,7 @@ public enum AppContextMenuRoute<App, Folder> {
     case showInLayout(App)
     case showInFinder(App)
     case copyPath(App)
+    case addToDock(App)
     case removeQuarantine(App)
     case hideApp(App)
     case unhideApp(App)
@@ -322,6 +326,7 @@ public protocol AppContextMenuRouteHandling: AnyObject {
     func showInLayout(_ app: App)
     func showInFinder(_ app: App)
     func copyPath(_ app: App)
+    func addToDock(_ app: App)
     func removeQuarantine(_ app: App)
     func hideApp(_ app: App)
     func unhideApp(_ app: App)
@@ -347,6 +352,8 @@ public enum AppContextMenuRouter {
             return .showInFinder(app)
         case (.copyPath, .app(let app, _)):
             return .copyPath(app)
+        case (.addToDock, .app(let app, _)):
+            return .addToDock(app)
         case (.removeQuarantine, .app(let app, _)):
             return .removeQuarantine(app)
         case (.hideApp, .app(let app, _)):
@@ -400,6 +407,8 @@ public enum AppContextMenuRouter {
             handler.showInFinder(app)
         case .copyPath(let app):
             handler.copyPath(app)
+        case .addToDock(let app):
+            handler.addToDock(app)
         case .removeQuarantine(let app):
             handler.removeQuarantine(app)
         case .hideApp(let app):

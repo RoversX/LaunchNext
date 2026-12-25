@@ -19,6 +19,7 @@ final class AppContextMenuTests: XCTestCase {
             [
                 .action(.showInFinder),
                 .action(.copyPath),
+                .action(.addToDock),
                 .action(.removeQuarantine),
                 .separator,
                 .action(.hideApp),
@@ -34,6 +35,7 @@ final class AppContextMenuTests: XCTestCase {
             [
                 .action(.showInFinder),
                 .action(.copyPath),
+                .action(.addToDock),
                 .separator,
                 .action(.hideApp)
             ]
@@ -51,6 +53,7 @@ final class AppContextMenuTests: XCTestCase {
             [
                 .action(.showInFinder),
                 .action(.copyPath),
+                .action(.addToDock),
                 .separator,
                 .action(.hideApp),
                 .separator,
@@ -78,6 +81,7 @@ final class AppContextMenuTests: XCTestCase {
             [
                 .action(.showInFinder),
                 .action(.copyPath),
+                .action(.addToDock),
                 .separator,
                 .action(.hideApp),
                 .separator,
@@ -104,6 +108,7 @@ final class AppContextMenuTests: XCTestCase {
                 [
                     .action(.showInFinder),
                     .action(.copyPath),
+                    .action(.addToDock),
                     .action(.removeQuarantine),
                     .separator,
                     .action(.unhideApp),
@@ -145,6 +150,7 @@ final class AppContextMenuTests: XCTestCase {
             [
                 .action(.showInFinder),
                 .action(.copyPath),
+                .action(.addToDock),
                 .action(.removeQuarantine),
                 .separator,
                 .action(.pinToFolderQuickLaunchTop),
@@ -241,6 +247,7 @@ final class AppContextMenuTests: XCTestCase {
         let expectedMetadata: [AppContextMenuAction: (AppContextMenuTitle, String, AppContextMenuRole)] = [
             .showInFinder: (.localized(.showInFinder), "folder", .normal),
             .copyPath: (.localized(.copyAppPath), "doc.on.doc", .normal),
+            .addToDock: (.localized(.addToDock), "dock.rectangle", .normal),
             .removeQuarantine: (.localized(.removeQuarantineInTerminal), "terminal", .normal),
             .hideApp: (.localized(.hideApp), "eye.slash", .normal),
             .uninstallWithConfiguredTool: (.localized(.uninstallWithConfiguredTool), "trash", .destructive),
@@ -310,6 +317,7 @@ final class AppContextMenuTests: XCTestCase {
             (.showInLayout, appTarget, .showInLayout("Example")),
             (.showInFinder, appTarget, .showInFinder("Example")),
             (.copyPath, appTarget, .copyPath("Example")),
+            (.addToDock, appTarget, .addToDock("Example")),
             (.removeQuarantine, appTarget, .removeQuarantine("Example")),
             (.hideApp, appTarget, .hideApp("Example")),
             (.unhideApp, appTarget, .unhideApp("Example")),
@@ -389,6 +397,10 @@ final class AppContextMenuTests: XCTestCase {
 
         func copyPath(_ app: String) {
             routes.append(.copyPath(app))
+        }
+
+        func addToDock(_ app: String) {
+            routes.append(.addToDock(app))
         }
 
         func removeQuarantine(_ app: String) {
