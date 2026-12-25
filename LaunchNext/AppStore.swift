@@ -1601,6 +1601,21 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// When the menu bar is hidden in fullscreen, show the menu bar and Dock
+    /// while the pointer is at the top edge or the Dock's edge of the screen,
+    /// instead of hiding them completely. This also lets apps be dragged onto
+    /// the Dock while the menu bar is hidden.
+    static let revealSystemUIAtEdgesKey = "revealSystemUIAtEdges"
+
+    @Published var revealSystemUIAtEdges: Bool = {
+        UserDefaults.standard.object(forKey: AppStore.revealSystemUIAtEdgesKey) as? Bool ?? false
+    }() {
+        didSet {
+            guard revealSystemUIAtEdges != oldValue else { return }
+            UserDefaults.standard.set(revealSystemUIAtEdges, forKey: Self.revealSystemUIAtEdgesKey)
+        }
+    }
+
     @Published var hideMenuBar: Bool = {
         if UserDefaults.standard.object(forKey: AppStore.hideMenuBarKey) == nil { return false }
         return UserDefaults.standard.bool(forKey: AppStore.hideMenuBarKey)
@@ -6851,6 +6866,43 @@ final class AppStore: ObservableObject {
               let rep = NSBitmapImageRep(data: tiff) else { return nil }
         rep.size = image.size
         return rep.representation(using: .png, properties: [:])
+    }
+
+    /// Copies a chosen background image into LaunchNext's Application Support
+    /// folder (replacing the previous one) so the background keeps working
+    /// if the original file is moved or deleted. Returns the copy's URL, or
+    /// nil if copying failed.
+    func storeCustomBackgroundImage(from sourceURL: URL) -> URL? {
+        let fm = FileManager.default
+        let directory = Self.ensureAppSupportDirectory()
+        let baseName = "CustomBackground"
+        let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension.lowercased()
+        // A new name each time, so the background view sees a new path and
+        // reloads instead of reusing its cached image.
+        let stamp = Int(Date().timeIntervalSince1970)
+        let destination = directory.appendingPathComponent("\(baseName)-\(stamp).\(ext)")
+        if sourceURL.standardizedFileURL == destination.standardizedFileURL { return destination }
+
+        // Copy to a temporary name first so a failed copy keeps the old image.
+        let temporary = directory.appendingPathComponent(".\(baseName)-incoming.\(ext)")
+        try? fm.removeItem(at: temporary)
+        do {
+            try fm.copyItem(at: sourceURL, to: temporary)
+        } catch {
+            return nil
+        }
+        if let existing = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in existing where file.lastPathComponent.hasPrefix(baseName) {
+                try? fm.removeItem(at: file)
+            }
+        }
+        do {
+            try fm.moveItem(at: temporary, to: destination)
+        } catch {
+            try? fm.removeItem(at: temporary)
+            return nil
+        }
+        return destination
     }
 
     private static func ensureAppSupportDirectory() -> URL {
