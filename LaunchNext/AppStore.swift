@@ -284,6 +284,8 @@ final class AppStore: ObservableObject {
     enum GestureFingerCount: Int, CaseIterable, Codable, Identifiable {
         case four = 4
         case five = 5
+        /// Either a 4- or a 5-finger pinch.
+        case fourOrFive = 45
 
         var id: Int { rawValue }
 
@@ -291,6 +293,7 @@ final class AppStore: ObservableObject {
             switch self {
             case .four: return .gestureFingerCountFour
             case .five: return .gestureFingerCountFive
+            case .fourOrFive: return .gestureFingerCountFourOrFive
             }
         }
 
@@ -298,6 +301,7 @@ final class AppStore: ObservableObject {
             switch self {
             case .four: return 3
             case .five: return 4
+            case .fourOrFive: return 3
             }
         }
     }
@@ -415,6 +419,7 @@ final class AppStore: ObservableObject {
     static let gestureCloseOnPinchOutKey = "gestureCloseOnPinchOut"
     static let gestureTapActionKey = "gestureTapAction"
     static let gestureFingerCountKey = "gestureFingerCount"
+    static let gestureSensitivityKey = "gestureSensitivity"
     static let gestureDeviceSelectionModeKey = "gestureDeviceSelectionMode"
     static let gestureSelectedDeviceIDsKey = "gestureSelectedDeviceIDs"
     static let gestureShowAllInputDevicesKey = "gestureShowAllInputDevices"
@@ -2338,6 +2343,17 @@ final class AppStore: ObservableObject {
         didSet {
             guard gestureTapAction != oldValue else { return }
             UserDefaults.standard.set(gestureTapAction.rawValue, forKey: Self.gestureTapActionKey)
+        }
+    }
+
+    /// 0 keeps the default recognizer thresholds; 1 is the most sensitive.
+    @Published var gestureSensitivity: Double = {
+        let value = UserDefaults.standard.object(forKey: AppStore.gestureSensitivityKey) as? Double ?? 0
+        return min(max(value, 0), 1)
+    }() {
+        didSet {
+            guard gestureSensitivity != oldValue else { return }
+            UserDefaults.standard.set(gestureSensitivity, forKey: Self.gestureSensitivityKey)
         }
     }
 

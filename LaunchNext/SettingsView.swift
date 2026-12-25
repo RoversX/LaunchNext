@@ -4198,6 +4198,24 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Gesture sensitivity")
+                        Spacer()
+                        Text(appStore.gestureSensitivity == 0
+                             ? "Default"
+                             : "\(Int((appStore.gestureSensitivity * 100).rounded()))%")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $appStore.gestureSensitivity, in: 0...1, step: 0.05)
+                    Text("Higher values open with a smaller pinch and close with a plain spread. Too high may trigger by accident.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!appStore.gestureEnabled)
+                .opacity(appStore.gestureEnabled ? 1 : 0.45)
+
                 VStack(alignment: .leading, spacing: 10) {
                     Text(appStore.localized(.gestureInputDeviceTitle))
                         .font(.headline)
