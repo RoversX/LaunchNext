@@ -76,3 +76,20 @@ final class GestureStateMachineTests: XCTestCase {
         XCTAssertNil(machine.consume(samples: [], at: 0.44))
     }
 }
+
+final class GestureConfigurationFingerCountTests: XCTestCase {
+    func testFourOrFiveAcceptsBothCounts() {
+        let config = GestureConfiguration(isEnabled: true, requiredFingerCount: 4, alternateFingerCount: 5)
+        XCTAssertTrue(config.acceptsFingerCount(4))
+        XCTAssertTrue(config.acceptsFingerCount(5))
+        XCTAssertFalse(config.acceptsFingerCount(3))
+        XCTAssertEqual(config.minimumAcceptedFingerCount, 4)
+    }
+
+    func testZeroSensitivityKeepsDefaults() {
+        var config = GestureConfiguration(isEnabled: true)
+        let original = config
+        config.applySensitivity(0)
+        XCTAssertEqual(config, original)
+    }
+}

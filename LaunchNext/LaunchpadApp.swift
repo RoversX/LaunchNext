@@ -371,20 +371,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
                 appStore.$gestureTapAction.removeDuplicates(),
                 appStore.$gestureFingerCount.removeDuplicates()
             ),
-            Publishers.CombineLatest(
+            Publishers.CombineLatest3(
                 appStore.$gestureDeviceSelectionMode.removeDuplicates(),
-                appStore.$gestureSelectedDeviceIDs.removeDuplicates()
+                appStore.$gestureSelectedDeviceIDs.removeDuplicates(),
+                appStore.$gestureSensitivity.removeDuplicates()
             )
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] combined, deviceSelection in
             let (enabled, closeOnPinchOut, tapAction, fingerCount) = combined
-            let (deviceSelectionMode, selectedDeviceIDs) = deviceSelection
+            let (deviceSelectionMode, selectedDeviceIDs, sensitivity) = deviceSelection
             self?.updateGestureMonitor(
                 enabled: enabled,
                 closeOnPinchOut: closeOnPinchOut,
                 tapAction: tapAction,
                 fingerCount: fingerCount,
+                sensitivity: sensitivity,
                 deviceSelectionMode: deviceSelectionMode,
                 selectedDeviceIDs: selectedDeviceIDs
             )
@@ -486,18 +488,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
                                       closeOnPinchOut: Bool,
                                       tapAction: AppStore.GestureTapAction,
                                       fingerCount: AppStore.GestureFingerCount,
+                                      sensitivity: Double,
                                       deviceSelectionMode: GestureDeviceSelectionMode,
                                       selectedDeviceIDs: [String]) {
-        let configuration = GestureMonitor.Configuration(
+        var configuration = GestureMonitor.Configuration(
             isEnabled: enabled || tapAction != .off,
             closeOnPinchOutEnabled: closeOnPinchOut,
             tapEnabled: tapAction != .off,
             tapTogglesWindow: tapAction == .toggle,
             deviceSelectionMode: deviceSelectionMode,
             selectedDeviceIDs: selectedDeviceIDs,
-            requiredFingerCount: fingerCount.rawValue,
+            requiredFingerCount: fingerCount == .fourOrFive ? 4 : fingerCount.rawValue,
+            alternateFingerCount: fingerCount == .fourOrFive ? 5 : nil,
             minimumOpenParticipatingFingerCount: fingerCount.minimumOpenParticipatingFingerCount
         )
+        configuration.applySensitivity(sensitivity)
 
         if gestureMonitor == nil {
             gestureMonitor = GestureMonitor(configuration: configuration) { [weak self] action in

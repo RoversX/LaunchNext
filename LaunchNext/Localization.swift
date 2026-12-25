@@ -114,6 +114,7 @@ enum LocalizationKey: String {
     case gestureFingerCountTitle
     case gestureFingerCountFour
     case gestureFingerCountFive
+    case gestureFingerCountFourOrFive
     case gestureTapActionOff
     case gestureTapActionOpen
     case gestureTapActionToggle
@@ -427,6 +428,7 @@ enum LocalizationKey: String {
     case contextMenuShowInLayout
     case contextMenuShowInFinder
     case contextMenuCopyAppPath
+    case contextMenuAddToDock
     case contextMenuRemoveQuarantineInTerminal
     case contextMenuPinToFolderQuickLaunchTop
     case contextMenuUnpinFromFolderQuickLaunchTop
@@ -728,6 +730,7 @@ final class LocalizationManager {
                 .gestureFingerCountTitle: "Gesture fingers",
                 .gestureFingerCountFour: "4 fingers",
                 .gestureFingerCountFive: "5 fingers",
+                .gestureFingerCountFourOrFive: "4 or 5 fingers",
                 .gestureTapActionOff: "Off",
                 .gestureTapActionOpen: "Open",
                 .gestureTapActionToggle: "Toggle",
@@ -4066,6 +4069,7 @@ final class LocalizationManager {
             .contextMenuShowInLayout: "Show in Layout",
             .contextMenuShowInFinder: "Show in Finder",
             .contextMenuCopyAppPath: "Copy App Path",
+            .contextMenuAddToDock: "Add to Dock",
             .contextMenuPinToFolderQuickLaunchTop: "Pin to Quick Launch Top",
             .contextMenuUnpinFromFolderQuickLaunchTop: "Unpin from Quick Launch Top",
             .contextMenuRenameFolder: "Rename Folder",

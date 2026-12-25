@@ -60,7 +60,7 @@ struct GestureStateMachine {
             var heldIDs: Set<Int32> = []
             if case let .cooldown(until, previousIDs) = state {
                 if time < until {
-                    if configuration.tapEnabled && touches.count == configuration.requiredFingerCount {
+                    if configuration.tapEnabled && configuration.acceptsFingerCount(touches.count) {
                         state = .cooldown(until: until, heldIDs: Set(touches.map(\.id)))
                     } else if !previousIDs.isEmpty {
                         state = .cooldown(until: until)
@@ -70,7 +70,7 @@ struct GestureStateMachine {
                 state = .idle
                 heldIDs = previousIDs
             }
-            guard touches.count == configuration.requiredFingerCount else { return nil }
+            guard configuration.acceptsFingerCount(touches.count) else { return nil }
             let ids = Set(touches.map(\.id))
             let scale = scale(for: touches)
             let centroid = centroid(for: touches)
@@ -102,8 +102,8 @@ struct GestureStateMachine {
                 return nil
             }
 
-            guard touches.count == configuration.requiredFingerCount else {
-                if touches.count < configuration.requiredFingerCount,
+            guard configuration.acceptsFingerCount(touches.count) else {
+                if touches.count < configuration.minimumAcceptedFingerCount,
                    let action = tapAction(for: tapMetrics, endedAt: time) {
                     debugLog("tap recognized action=\(String(describing: action)) on finger release")
                     state = .cooldown(until: time + configuration.cooldownDuration)
@@ -184,8 +184,8 @@ struct GestureStateMachine {
                 return nil
             }
 
-            guard touches.count == configuration.requiredFingerCount else {
-                if touches.count < configuration.requiredFingerCount,
+            guard configuration.acceptsFingerCount(touches.count) else {
+                if touches.count < configuration.minimumAcceptedFingerCount,
                    let action = tapAction(for: tapMetrics, endedAt: time) {
                     debugLog("tap recognized action=\(String(describing: action)) on finger release")
                     state = .cooldown(until: time + configuration.cooldownDuration)
@@ -269,7 +269,7 @@ struct GestureStateMachine {
             return nil
 
         case .triggered:
-            if touches.count < configuration.requiredFingerCount {
+            if touches.count < configuration.minimumAcceptedFingerCount {
                 state = .cooldown(until: time + configuration.cooldownDuration)
             }
             return nil
