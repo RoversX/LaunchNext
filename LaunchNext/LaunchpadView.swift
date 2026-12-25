@@ -345,8 +345,8 @@ struct LaunchpadView: View {
 
     private var launchpadEventBoundView: some View {
         launchpadBaseView
-        .sheet(isPresented: $appStore.isSetting) {
-            SettingsView(appStore: appStore)
+        .onChange(of: appStore.isSetting, initial: true) { _, visible in
+            SettingsWindowPresenter.shared.update(isPresented: visible, appStore: appStore)
         }
         .onChange(of: appStore.followScrollPagingEnabled) { _, _ in
             if scrollState.followOffset != 0 || scrollState.accumulatedX != 0 || scrollState.isUserSwiping {
