@@ -4909,6 +4909,16 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             .opacity(appStore.isFullscreenMode ? 1 : 0.45)
 
             HStack {
+                Text("Reveal menu bar and Dock at screen edges")
+                Spacer()
+                Toggle("", isOn: $appStore.revealSystemUIAtEdges)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            .disabled(!appStore.isFullscreenMode || !appStore.hideMenuBar)
+            .opacity(appStore.isFullscreenMode && appStore.hideMenuBar ? 1 : 0.45)
+
+            HStack {
                 Text(appStore.localized(.rememberPageTitle))
                 Spacer()
                 Toggle("", isOn: $appStore.rememberLastPage)
