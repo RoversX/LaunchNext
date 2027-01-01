@@ -3,6 +3,7 @@ import AppKit
 import SwiftData
 import Combine
 import QuartzCore
+import CoreGraphics
 import Carbon
 import Carbon.HIToolbox
 
@@ -12,7 +13,8 @@ extension Notification.Name {
     static let launchpadWindowHidden = Notification.Name("LaunchpadWindowHidden")
 }
 
-class BorderlessWindow: NSWindow {
+// 使用 NSPanel + nonactivatingPanel：在全屏 Space 中无需激活整个 App 也能成为 key window，避免抢焦点失败后触发自动收起
+class BorderlessWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
@@ -1384,7 +1386,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         guard let screen = NSScreen.main else { return }
         let rect = calculateContentRect(for: screen)
         
-        window = BorderlessWindow(contentRect: rect, styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
+        window = BorderlessWindow(contentRect: rect, styleMask: [.borderless, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         window?.delegate = self
         window?.isMovable = false
         window?.level = .floating
@@ -1666,6 +1668,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
     }
 
+    /// 判断鼠标所在显示器当前是否处于其它 App 的原生全屏 Space
+    private func isActiveSpaceOverOtherAppFullScreen() -> Bool {
+        guard let mouseScreen = getCurrentActiveScreen(),
+              let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements, .optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        for info in windows {
+            // 只看普通窗口层级（原生全屏 App 窗口 layer 0）
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID != ownPID,
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+            // 原生全屏窗口会覆盖整个屏幕 frame（含菜单栏区域）
+            let coversScreen = abs(bounds.minX - mouseScreen.frame.minX) < 2
+                && abs(bounds.minY - mouseScreen.frame.minY) < 2
+                && abs(bounds.width - mouseScreen.frame.width) < 2
+                && abs(bounds.height - mouseScreen.frame.height) < 2
+            if coversScreen { return true }
+        }
+        return false
+    }
+
     // MARK: - Window animation helpers
 
     private func startPendingWindowTransition() {
@@ -1696,14 +1723,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
             window.contentView?.alphaValue = 0
         }
 
+        // 判断当前 Space 是否被其它 App 的原生全屏窗口占用
+        let isOverOtherAppFullScreen = isActiveSpaceOverOtherAppFullScreen()
         window.makeKeyAndOrderFront(nil)
         window.collectionBehavior = [.transient, .canJoinAllApplications, .fullScreenAuxiliary, .ignoresCycle]
         window.orderFrontRegardless()
-        
-        // Force window to become key and main window for proper focus
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKey()
-        window.makeMain()
+
+        if isOverOtherAppFullScreen {
+            // 全屏 Space 下激活辅助 App 会失败或触发切 Space；nonactivatingPanel 可直接成为 key window
+            window.makeKey()
+        } else {
+            // Force window to become key and main window for proper focus
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKey()
+            window.makeMain()
+        }
 
         lastShowAt = Date()
         windowIsVisible = true
