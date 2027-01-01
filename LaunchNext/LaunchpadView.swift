@@ -344,100 +344,7 @@ struct LaunchpadView: View {
     }
 
     private var launchpadEventBoundView: some View {
-        launchpadBaseView
-        .sheet(isPresented: $appStore.isSetting) {
-            SettingsView(appStore: appStore)
-        }
-        .onChange(of: appStore.followScrollPagingEnabled) { _, _ in
-            if scrollState.followOffset != 0 || scrollState.accumulatedX != 0 || scrollState.isUserSwiping {
-                scrollState.followOffset = 0
-                scrollState.accumulatedX = 0
-                scrollState.isUserSwiping = false
-                scrollState.followLastUpdateAt = 0
-                scrollState.followLastOffset = 0
-            }
-        }
-        .onChange(of: colorScheme) { _, _ in
-            appStore.scheduleSystemAppearanceRefresh()
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if appStore.showFPSOverlay {
-                Text(String(format: "%.0f FPS  %.1f ms", fpsValue, frameTimeMilliseconds))
-                    .font(.caption.monospacedDigit()).bold()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(18)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: appStore.showFPSOverlay)
-         .onChange(of: appStore.items) {
-             clampSelectionAndPageToResults()
-          }
-          .onChange(of: appStore.hiddenSearchItems) {
-             // Hidden results change without a layout change: the option, a
-             // cleared field, or hiding and unhiding apps during a search.
-             clampSelectionAndPageToResults()
-          }
-          .onChange(of: isSearchFieldFocused) { _, focused in
-             if focused { isKeyboardNavigationActive = false }
-         }
-          .onChange(of: appStore.currentPage) { _, page in
-             guard !appStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-             alignSearchSelection(to: page)
-         }
-         .onReceive(ControllerInputManager.shared.commands) { command in
-             appStore.layoutRevealRequest = nil
-             handleControllerCommand(command)
-         }
-         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)) { _ in
-             WallpaperDiagnostics.record("context.spaceChanged")
-             refreshBackgroundImage(reason: .contextChecked)
-         }
-         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { notification in
-             guard let changedWindow = notification.object as? NSWindow,
-                   changedWindow === AppDelegate.shared?.launchpadWindow else { return }
-             // A window can report its screen again when it is shown. Validate
-             // the display/context instead of discarding a settled frame.
-             refreshBackgroundImage(reason: .contextChecked)
-         }
-         .onChange(of: appStore.backgroundImageEnabled) { _, _ in
-             refreshBackgroundImage(reason: .settingsChanged)
-         }
-         .onChange(of: appStore.launchpadBackgroundStyle) { old, new in
-             guard (old == .unfiltered) != (new == .unfiltered) else { return }
-             refreshBackgroundImage(reason: .settingsChanged)
-         }
-         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)
-             .merge(with: NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification))
-             .filter { notification in
-                 guard let window = notification.object as? NSWindow else { return false }
-                 return window === AppDelegate.shared?.launchpadWindow
-             }
-             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { notification in
-             guard appStore.backgroundImageEnabled, appStore.launchpadBackgroundStyle == .unfiltered,
-                   let window = notification.object as? NSWindow,
-                   window === AppDelegate.shared?.launchpadWindow, !window.inLiveResize else { return }
-             refreshBackgroundImage(reason: .viewportChanged)
-         }
-         .onReceive(NotificationCenter.default.publisher(for: .wallpaperCapturePermissionChanged)) { _ in
-             refreshBackgroundImage(reason: .settingsChanged)
-         }
-         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-             if appStore.backgroundImageEnabled,
-                appStore.backgroundImageSource == .desktopWallpaper {
-                 WallpaperCaptureAccess.shared.refresh()
-             }
-         }
-         .onChange(of: appStore.backgroundImageSource) { _, _ in
-             refreshBackgroundImage(reason: .settingsChanged)
-         }
-         .onChange(of: appStore.customBackgroundImagePath) { _, _ in
-             refreshBackgroundImage(reason: .settingsChanged)
-         }
-
+        launchpadSearchBoundView
            .onAppear {
               if !appStore.shouldShowOnboarding {
                   appStore.performInitialScanIfNeeded()
@@ -565,6 +472,106 @@ struct LaunchpadView: View {
             appStore.saveAllOrder()
             clampSelection()
         }
+    }
+
+    private var launchpadSearchBoundView: some View {
+        launchpadChromeBoundView
+         .onChange(of: appStore.items) {
+             clampSelectionAndPageToResults()
+          }
+          .onChange(of: appStore.hiddenSearchItems) {
+             // Hidden results change without a layout change: the option, a
+             // cleared field, or hiding and unhiding apps during a search.
+             clampSelectionAndPageToResults()
+          }
+          .onChange(of: isSearchFieldFocused) { _, focused in
+             if focused { isKeyboardNavigationActive = false }
+         }
+          .onChange(of: appStore.currentPage) { _, page in
+             guard !appStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+             alignSearchSelection(to: page)
+         }
+         .onReceive(ControllerInputManager.shared.commands) { command in
+             appStore.layoutRevealRequest = nil
+             handleControllerCommand(command)
+         }
+         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)) { _ in
+             WallpaperDiagnostics.record("context.spaceChanged")
+             refreshBackgroundImage(reason: .contextChecked)
+         }
+         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { notification in
+             guard let changedWindow = notification.object as? NSWindow,
+                   changedWindow === AppDelegate.shared?.launchpadWindow else { return }
+             // A window can report its screen again when it is shown. Validate
+             // the display/context instead of discarding a settled frame.
+             refreshBackgroundImage(reason: .contextChecked)
+         }
+         .onChange(of: appStore.backgroundImageEnabled) { _, _ in
+             refreshBackgroundImage(reason: .settingsChanged)
+         }
+         .onChange(of: appStore.launchpadBackgroundStyle) { old, new in
+             guard (old == .unfiltered) != (new == .unfiltered) else { return }
+             refreshBackgroundImage(reason: .settingsChanged)
+         }
+         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)
+             .merge(with: NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification))
+             .filter { notification in
+                 guard let window = notification.object as? NSWindow else { return false }
+                 return window === AppDelegate.shared?.launchpadWindow
+             }
+             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { notification in
+             guard appStore.backgroundImageEnabled, appStore.launchpadBackgroundStyle == .unfiltered,
+                   let window = notification.object as? NSWindow,
+                   window === AppDelegate.shared?.launchpadWindow, !window.inLiveResize else { return }
+             refreshBackgroundImage(reason: .viewportChanged)
+         }
+         .onReceive(NotificationCenter.default.publisher(for: .wallpaperCapturePermissionChanged)) { _ in
+             refreshBackgroundImage(reason: .settingsChanged)
+         }
+         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+             if appStore.backgroundImageEnabled,
+                appStore.backgroundImageSource == .desktopWallpaper {
+                 WallpaperCaptureAccess.shared.refresh()
+             }
+         }
+         .onChange(of: appStore.backgroundImageSource) { _, _ in
+             refreshBackgroundImage(reason: .settingsChanged)
+         }
+         .onChange(of: appStore.customBackgroundImagePath) { _, _ in
+             refreshBackgroundImage(reason: .settingsChanged)
+         }
+    }
+
+    private var launchpadChromeBoundView: some View {
+        AnyView(launchpadBaseView)
+        .sheet(isPresented: $appStore.isSetting) {
+            SettingsView(appStore: appStore)
+        }
+        .onChange(of: appStore.followScrollPagingEnabled) { _, _ in
+            if scrollState.followOffset != 0 || scrollState.accumulatedX != 0 || scrollState.isUserSwiping {
+                scrollState.followOffset = 0
+                scrollState.accumulatedX = 0
+                scrollState.isUserSwiping = false
+                scrollState.followLastUpdateAt = 0
+                scrollState.followLastOffset = 0
+            }
+        }
+        .onChange(of: colorScheme) { _, _ in
+            appStore.scheduleSystemAppearanceRefresh()
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if appStore.showFPSOverlay {
+                Text(String(format: "%.0f FPS  %.1f ms", fpsValue, frameTimeMilliseconds))
+                    .font(.caption.monospacedDigit()).bold()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(18)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: appStore.showFPSOverlay)
     }
 
     private var launchpadBaseView: some View {
