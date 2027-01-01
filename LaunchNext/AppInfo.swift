@@ -4,7 +4,16 @@ import CoreServices
 
 struct AppInfo: Identifiable, Equatable, Hashable {
     nonisolated static func isApplicationPackage(at url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path) && NSWorkspace.shared.isFilePackage(atPath: url.path)
+        guard url.isFileURL else { return false }
+        let resolvedURL = url.resolvingSymlinksInPath()
+        guard resolvedURL.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+              FileManager.default.fileExists(atPath: resolvedURL.path),
+              NSWorkspace.shared.isFilePackage(atPath: resolvedURL.path),
+              let info = CFBundleCopyInfoDictionaryForURL(resolvedURL as CFURL) as? [String: Any],
+              let bundleIdentifier = info["CFBundleIdentifier"] as? String else {
+            return false
+        }
+        return !bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     let name: String
