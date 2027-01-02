@@ -981,22 +981,21 @@ struct LaunchpadView: View {
                             actualBottomPadding: CGFloat) -> AnyView {
         let appCountPerRow = config.columns
         let maxRowsPerPage = Int(ceil(Double(config.itemsPerPage) / Double(appCountPerRow)))
-        let availableWidth = geo.size.width
-        let availableHeight = geo.size.height - (actualTopPadding + actualBottomPadding)
-
-        let appHeight: CGFloat = {
-            let totalRowSpacing = config.rowSpacing * CGFloat(maxRowsPerPage - 1)
-            let height = (availableHeight - totalRowSpacing) / CGFloat(maxRowsPerPage)
-            return max(56, height)
-        }()
-
-        let columnWidth: CGFloat = {
-            let totalColumnSpacing = config.columnSpacing * CGFloat(appCountPerRow - 1)
-            let width = (availableWidth - totalColumnSpacing) / CGFloat(appCountPerRow)
-            return max(40, width)
-        }()
-
-        let iconSize: CGFloat = min(columnWidth, appHeight) * CGFloat(min(max(appStore.iconScale, 0.6), 1.15))
+        let metrics = GridLayoutMetrics.compute(
+            GridLayoutMetrics.Input(
+                gridSize: geo.size,
+                columns: appCountPerRow,
+                rows: maxRowsPerPage,
+                columnSpacing: config.columnSpacing,
+                rowSpacing: config.rowSpacing,
+                iconScale: CGFloat(appStore.iconScale),
+                outerTopPadding: actualTopPadding,
+                outerBottomPadding: actualBottomPadding
+            )
+        )
+        let appHeight = metrics.rowHeight
+        let columnWidth = metrics.columnWidth
+        let iconSize = metrics.iconSize
         let effectivePageWidth = geo.size.width + config.pageSpacing
 
         if appStore.shouldShowOnboarding {
@@ -1039,9 +1038,9 @@ struct LaunchpadView: View {
         }
 
         if appStore.useCAGridRenderer {
-            let caInsets = NSEdgeInsets(top: actualTopPadding,
+            let caInsets = NSEdgeInsets(top: metrics.innerTopInset,
                                         left: 0,
-                                        bottom: actualBottomPadding,
+                                        bottom: metrics.innerBottomInset,
                                         right: 0)
             let caItems: [LaunchpadItem] = filteredItems
             let externalDragSourceIndex: Int? = draggingItem.flatMap { filteredItems.firstIndex(of: $0) }
@@ -1121,10 +1120,9 @@ struct LaunchpadView: View {
                 HStack(spacing: config.pageSpacing) {
                     ForEach(pages.indices, id: \.self) { index in
                         VStack(alignment: .leading, spacing: 0) {
-                            // 在网格上方添加动态padding
-                            if config.isFullscreen {
+                            if metrics.innerTopInset > 0 {
                                 Spacer()
-                                    .frame(height: actualTopPadding)
+                                    .frame(height: metrics.innerTopInset)
                             }
                             LazyVGrid(columns: config.gridItems, spacing: config.rowSpacing) {
                                 let pageItems = pages[index]
